@@ -79,6 +79,7 @@ if type dnf >/dev/null 2>&1 || type dnf5 >/dev/null 2>&1; then
     CLEAN_OPTS+=(--noplugins -y)
     "$UPDATE_CMD" "$UPDATE_ACTION" "${OPTS[@]}" --help 2>/dev/null | grep -q -- '--best' && UPDATE_ARGUMENTS+=(--best)
     "$UPDATE_CMD" "$UPDATE_ACTION" "${OPTS[@]}" --help 2>/dev/null | grep -q -- '--allowerasing' && UPDATE_ARGUMENTS+=(--allowerasing)
+    "$UPDATE_CMD" "${OPTS[@]}" --help 2>/dev/null | grep -q -- '--color' && UPDATE_ARGUMENTS+=(--color=never)
     if [ "$UPDATE_CMD" = "dnf5" ] && [ "$CHECK_ONLY" = "1" ]; then
         UPDATE_ACTION=check-upgrade
     fi
