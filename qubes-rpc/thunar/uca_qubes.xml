@@ -45,7 +45,7 @@
 	<unique-id>1507455488971315-6</unique-id>
 	<command>/usr/lib/qubes/qvm-actions.sh pdf %F</command>
 	<description></description>
-	<patterns>*.pdf</patterns>
+	<patterns>*.pdf;*.pdF;*.pDf;*.pDF;*.Pdf;*.PdF;*.PDf;*.PDF</patterns>
 	<other-files/>
 </action>
 <action>
