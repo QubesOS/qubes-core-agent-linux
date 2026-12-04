@@ -574,6 +574,133 @@ class TestFirewallWorker(TestCase):
         for server in dns_servers_ipv6:
             self.assertTrue(self.obj.is_blocked(rules, ("udp", server, "53"), dns))
 
+    @patch('subprocess.Popen')
+    def test_conntrack_portless_icmp_and_offload(self, mock_subprocess):
+        conntrack_stdout = (
+            b'tcp      6 src=10.138.38.13 dst=1.1.1.1 sport=39108 dport=8080 '
+            b'src=1.1.1.1 dst=10.138.38.13 sport=8080 dport=39108 [OFFLOAD] mark=0 use=2\n'
+            b'icmp     1 29 src=10.138.38.13 dst=1.1.1.1 type=8 code=0 id=1234 '
+            b'src=1.1.1.1 dst=10.138.38.13 type=0 code=0 id=1234 mark=0 use=1\n'
+            b'gre      47 29 src=10.138.38.13 dst=203.0.113.10 srckey=0x0 dstkey=0x0 '
+            b'src=203.0.113.10 dst=10.138.38.13 srckey=0x0 dstkey=0x0 mark=0 use=1\n'
+            b'unknown  50 598 src=10.138.38.13 dst=203.0.113.11 '
+            b'src=203.0.113.11 dst=10.138.38.13 [ASSURED] mark=0 use=1\n'
+        )
+        mock_subprocess().__enter__().stdout = BytesIO(conntrack_stdout)
+        ret = self.obj.conntrack_get_connections(4, "10.138.38.13")
+        self.assertEqual(ret, {
+            ('tcp', '1.1.1.1', '8080'),
+            ('icmp', '1.1.1.1', None, '8'),
+            ('gre', '203.0.113.10', None),
+            ('50', '203.0.113.11', None),
+        })
+
+    @patch('subprocess.run')
+    def test_conntrack_drop_portless_and_icmptype(self, mock_run):
+        self.obj.conntrack_drop("10.138.38.13", ("icmp", "1.1.1.1", None, "8"))
+        mock_run.assert_called_with(
+            ['conntrack', '-D', '--family', 'ipv4', '--src', '10.138.38.13',
+             '--dst', '1.1.1.1', '--proto', 'icmp', '--icmp-type', '8'],
+            stdout=qubesagent.firewall.subprocess.DEVNULL, stderr=qubesagent.firewall.subprocess.DEVNULL, check=False,
+        )
+        self.obj.conntrack_drop("2001::a", ("icmpv6", "2001::1", None, "128"))
+        mock_run.assert_called_with(
+            ['conntrack', '-D', '--family', 'ipv6', '--src', '2001::a',
+             '--dst', '2001::1', '--proto', 'icmpv6', '--icmpv6-type', '128'],
+            stdout=qubesagent.firewall.subprocess.DEVNULL, stderr=qubesagent.firewall.subprocess.DEVNULL, check=False,
+        )
+        self.obj.conntrack_drop("10.138.38.13", ("50", "203.0.113.11", None))
+        mock_run.assert_called_with(
+            ['conntrack', '-D', '--family', 'ipv4', '--src', '10.138.38.13',
+             '--dst', '203.0.113.11', '--proto', '50'],
+            stdout=qubesagent.firewall.subprocess.DEVNULL, stderr=qubesagent.firewall.subprocess.DEVNULL, check=False,
+        )
+
+    def test_is_blocked_integer_port_ranges_and_icmptype(self):
+        rules_blocklist = [
+            {'proto': 'tcp', 'dstports': '80-443', 'action': 'drop'},
+            {'action': 'accept'},
+        ]
+        for port in ('80', '100', '443'):
+            self.assertTrue(
+                self.obj.is_blocked(rules_blocklist, ('tcp', '1.1.1.1', port), {})
+            )
+        self.assertFalse(
+            self.obj.is_blocked(rules_blocklist, ('tcp', '1.1.1.1', '22'), {})
+        )
+
+        rules_allow_high = [
+            {'proto': 'tcp', 'dstports': '1024-65535', 'action': 'accept'},
+            {'action': 'drop'},
+        ]
+        for port in ('22', '53', '443', '587'):
+            self.assertTrue(
+                self.obj.is_blocked(rules_allow_high, ('tcp', '1.1.1.1', port), {})
+            )
+        self.assertFalse(
+            self.obj.is_blocked(rules_allow_high, ('tcp', '1.1.1.1', '8080'), {})
+        )
+
+        rules_icmp = [
+            {'proto': 'icmp', 'icmptype': '8', 'action': 'drop'},
+            {'action': 'accept'},
+        ]
+        self.assertTrue(
+            self.obj.is_blocked(rules_icmp, ('icmp', '1.1.1.1', None, '8'), {})
+        )
+        self.assertFalse(
+            self.obj.is_blocked(rules_icmp, ('icmp', '1.1.1.1', None, '13'), {})
+        )
+        self.assertTrue(
+            self.obj.is_blocked(rules_icmp, ('icmpv6', '2001::1', None, '8'), {})
+        )
+
+        # Non-TCP/UDP protocols on :53 or port ranges without proto must not match
+        rules_dns_accept = [
+            {'specialtarget': 'dns', 'action': 'accept'},
+            {'dstports': '80-443', 'action': 'accept'},
+            {'action': 'drop'},
+        ]
+        dns4 = list(self.obj.dns_addresses(4))[0]
+        for l4p in ('sctp', 'dccp', 'udplite'):
+            self.assertTrue(
+                self.obj.is_blocked(rules_dns_accept, (l4p, dns4, '53'), {})
+            )
+            self.assertTrue(
+                self.obj.is_blocked(rules_dns_accept, (l4p, '1.1.1.1', '443'), {})
+            )
+        self.assertFalse(
+            self.obj.is_blocked(rules_dns_accept, ('udp', dns4, '53'), {})
+        )
+
+        # Virtual Qubes DNS (10.139.1.1) allowed when IPv4 resolver exists,
+        # but evicted when IPv4 resolvers are removed (dns_addresses(4) == [])
+        self.obj.qdb.entries['/qubes-netvm-primary-dns'] = b'10.139.1.1'
+        with patch.object(self.obj, 'dns_addresses', return_value=['9.9.9.9']):
+            self.assertFalse(
+                self.obj.is_blocked(
+                    rules_dns_accept, ('udp', '10.139.1.1', '53'), {}
+                )
+            )
+        with patch.object(self.obj, 'dns_addresses', return_value=[]):
+            self.assertTrue(
+                self.obj.is_blocked(
+                    rules_dns_accept, ('udp', '10.139.1.1', '53'), {}
+                )
+            )
+
+        # Uncompressed IPv6 DNS server in resolv.conf vs compressed conntrack dst
+        with patch.object(
+            self.obj,
+            'dns_addresses',
+            return_value=['2001:0db8:0000:0000:0000:0000:0000:0001'],
+        ):
+            self.assertFalse(
+                self.obj.is_blocked(
+                    rules_dns_accept, ('udp', '2001:db8::1', '53'), {}
+                )
+            )
+
     def test_main_blocks_signals_during_qdb_operations(self):
         #Test that signals are blocked during qdb operations and only unblocked during read_watch().
 

@@ -197,78 +197,197 @@ class FirewallWorker(object):
     def list_targets(self):
         return set(t.split('/')[2] for t in self.qdb.list('/qubes-firewall/'))
 
+    @staticmethod
+    def _parse_port_range(dstports):
+        parts = str(dstports).split('-')
+        if len(parts) not in (1, 2) or not all(
+            p.isascii() and p.isdigit() for p in parts
+        ):
+            raise RuleParseError(f'Invalid dstports: {dstports}')
+        low, high = int(parts[0]), int(parts[-1])
+        if not 0 <= low <= high <= 65535:
+            raise RuleParseError(f'Invalid dstports: {dstports}')
+        return low, high
+
+    @staticmethod
+    def _parse_icmptype(icmptype):
+        text = str(icmptype)
+        if not (text.isascii() and text.isdigit()):
+            raise RuleParseError(f'Invalid icmptype: {icmptype}')
+        val = int(text)
+        if not 0 <= val <= 255:
+            raise RuleParseError(f'Invalid icmptype: {icmptype}')
+        return val
+
+    def _dns_ips_for_family(self, family):
+        resolv_ips = set()
+        for dns_addr in self.dns_addresses(family):
+            try:
+                resolv_ips.add(ipaddress.ip_address(dns_addr.split('%', 1)[0]))
+            except ValueError:
+                pass
+        qdb_ips = set()
+        if family == 4:
+            for key in (
+                '/qubes-netvm-primary-dns',
+                '/qubes-netvm-secondary-dns',
+            ):
+                val = self.qdb.read(key)
+                if val:
+                    try:
+                        qdb_ips.add(
+                            ipaddress.ip_address(val.decode('ascii').strip())
+                        )
+                    except (UnicodeDecodeError, ValueError):
+                        pass
+        return resolv_ips, qdb_ips
+
     def conntrack_drop(self, src, con):
-        subprocess.run(['conntrack', '-D', '--src', src, '--dst', con[1],
-                        '--proto', con[0], '--dport', con[2]],
-                       stdout=subprocess.DEVNULL,
-                       stderr=subprocess.DEVNULL)
+        con_proto, con_dst, con_dport, *extra = con
+        con_icmptype = extra[0] if extra else None
+        family = 'ipv6' if self.is_ip6(con_dst) else 'ipv4'
+        cmd = [
+            'conntrack', '-D',
+            '--family', family,
+            '--src', src,
+            '--dst', con_dst,
+            '--proto', con_proto,
+        ]
+        if con_dport is not None:
+            cmd.extend(['--dport', str(con_dport)])
+        if con_icmptype is not None:
+            icmp_opt = (
+                '--icmpv6-type' if con_proto == 'icmpv6' else '--icmp-type'
+            )
+            cmd.extend([icmp_opt, str(con_icmptype)])
+        try:
+            subprocess.run(
+                cmd,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+            )
+        except OSError as err:
+            self.log.warning(
+                'Failed to drop conntrack entry %r for %s: %s', con, src, err
+            )
 
     def conntrack_get_connections(self, family, source):
         connections = set()
+        try:
+            with subprocess.Popen(
+                ['conntrack', '-L', '--family', f'ipv{family}', '--src', source],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+            ) as p:
+                for line in p.stdout:
+                    line_split = line.decode('ascii', errors='replace').split()
+                    if len(line_split) < 2:
+                        continue
 
-        with subprocess.Popen(['conntrack', '-L',
-                               '--family', f'ipv{family}', '--src', source],
-                             stdout=subprocess.PIPE,
-                             stderr=subprocess.DEVNULL) as p:
-            while True:
-                line = p.stdout.readline()
-                if not line:
-                    break
+                    proto = (
+                        line_split[1]
+                        if line_split[0] == 'unknown'
+                        else line_split[0]
+                    )
+                    seen_src = False
+                    dst = None
+                    dport = None
+                    icmptype = None
+                    for token in line_split[2:]:
+                        if token.startswith('src='):
+                            if seen_src:
+                                break
+                            seen_src = True
+                        elif token.startswith('dst=') and dst is None:
+                            dst = token[len('dst='):]
+                        elif token.startswith('dport=') and dport is None:
+                            dport = token[len('dport='):]
+                        elif token.startswith('type=') and icmptype is None:
+                            icmptype = token[len('type='):]
 
-                line_split = line.decode().split(' ')
+                    if not seen_src or not dst:
+                        continue
 
-                proto = line_split[0]
-                dst = None
-                dport = None
-                for i in line_split:
-                    if i.startswith('dst='):
-                        dst = i[len('dst='):]
-                    elif i.startswith('dport='):
-                        dport = i[len('dport='):]
-                        break
-
-                if not dst or not dport:
-                    continue
-
-                connections.add((proto, dst, dport))
+                    if icmptype is not None and proto in ('icmp', 'icmpv6'):
+                        connections.add((proto, dst, None, icmptype))
+                    else:
+                        connections.add((proto, dst, dport))
+        except OSError as err:
+            self.log.warning(
+                'Failed to list conntrack entries for %s: %s', source, err
+            )
 
         return connections
 
-    def is_blocked(self, rules, con, dns):
-        con_proto, con_dst, con_dport = con
-
-        family = 6 if self.is_ip6(con_dst) else 4
-        dns_servers = list(self.dns_addresses(family))
+    def is_blocked(self, rules, con, dns, dns_ips=None):
+        con_proto, con_dst, con_dport, *extra = con
+        con_icmptype = extra[0] if extra else None
+        con_dst_ip = ipaddress.ip_address(con_dst)
+        family = con_dst_ip.version
+        resolv_ips, qdb_ips = (
+            self._dns_ips_for_family(family) if dns_ips is None else dns_ips
+        )
         fullmask = '/128' if family == 6 else '/32'
 
         for rule in rules:
-            if rule.get('proto') and rule['proto'] != con_proto:
-                continue
+            if rule.get('proto'):
+                rule_proto = (
+                    'icmpv6'
+                    if family == 6 and rule['proto'] == 'icmp'
+                    else rule['proto']
+                )
+                if rule_proto != con_proto:
+                    continue
 
-            if rule.get('dstports'):
-                if '-' in rule['dstports']:
-                    rule_port_range = rule['dstports'].split('-')
-                    if not (rule_port_range[0] <= con_dport and \
-                            con_dport <= rule_port_range[1]):
-                        continue
-                else:
-                    if con_dport != rule['dstports']:
-                        continue
+            port_range = (
+                self._parse_port_range(rule['dstports'])
+                if rule.get('dstports') is not None
+                else None
+            )
 
-            if family == 4 and rule.get('dst6') or \
-               family == 6 and rule.get('dst4'):
+            if rule.get('specialtarget') == 'dns':
+                if port_range not in ((53, 53), None):
+                    continue
+                port_range = (53, 53)
+                allowed_dns = (
+                    resolv_ips | qdb_ips
+                    if (resolv_ips or rule['action'] == 'drop')
+                    else resolv_ips
+                )
+                if con_dst_ip not in allowed_dns:
+                    continue
+
+            if port_range is not None:
+                if not rule.get('proto') and con_proto not in ('tcp', 'udp'):
+                    continue
+                if con_dport is None or not (
+                    port_range[0] <= int(con_dport) <= port_range[1]
+                ):
+                    continue
+
+            if rule.get('icmptype') is not None:
+                expected_icmp = 'icmpv6' if family == 6 else 'icmp'
+                rule_icmptype = self._parse_icmptype(rule['icmptype'])
+                if (
+                    con_proto != expected_icmp
+                    or con_icmptype is None
+                    or int(con_icmptype) != rule_icmptype
+                ):
+                    continue
+
+            if (family == 4 and rule.get('dst6')) or (
+                family == 6 and rule.get('dst4')
+            ):
                 continue
 
             if rule.get(f'dst{family}'):
-                if not ipaddress.ip_address(con_dst) in \
-                   ipaddress.ip_network(rule[f'dst{family}'], False):
+                if con_dst_ip not in ipaddress.ip_network(
+                    rule[f'dst{family}'], False
+                ):
                     continue
             elif rule.get('dsthost'):
-                if not f'{con_dst}{fullmask}' in dns[rule['dsthost']]:
-                    continue
-
-            if rule.get('specialtarget') == 'dns':
-                if int(con_dport) != 53 or not con_dst in dns_servers:
+                if f'{con_dst}{fullmask}' not in dns[rule['dsthost']]:
                     continue
 
             return rule['action'] == 'drop'
@@ -560,9 +679,8 @@ class NftablesWorker(FirewallWorker):
                 ret_dns[rule['dsthost']] = dsthosts
 
             if 'dstports' in rule:
-                dstports = rule['dstports']
-                if len(set(dstports.split('-'))) == 1:
-                    dstports = dstports.split('-')[0]
+                low, high = self._parse_port_range(rule['dstports'])
+                dstports = str(low) if low == high else f'{low}-{high}'
             else:
                 dstports = None
 
@@ -574,10 +692,11 @@ class NftablesWorker(FirewallWorker):
                 nft_rule += ' {} daddr @dns-addr'.format(ip_match)
 
             if 'icmptype' in rule:
+                icmptype = self._parse_icmptype(rule['icmptype'])
                 if family == 4:
-                    nft_rule += ' icmp type {}'.format(rule['icmptype'])
+                    nft_rule += ' icmp type {}'.format(icmptype)
                 elif family == 6:
-                    nft_rule += ' icmpv6 type {}'.format(rule['icmptype'])
+                    nft_rule += ' icmpv6 type {}'.format(icmptype)
 
             # now duplicate rules for tcp/udp if needed
             # it isn't possible to specify "tcp dport xx || udp dport xx" in
@@ -636,10 +755,11 @@ class NftablesWorker(FirewallWorker):
         self.update_dns_info(source, dns)
 
         connections = self.conntrack_get_connections(family, source)
-        for con in connections:
-            is_blocked = self.is_blocked(rules, con, dns)
-            if is_blocked:
-                self.conntrack_drop(source, con)
+        if connections:
+            dns_ips = self._dns_ips_for_family(family)
+            for con in connections:
+                if self.is_blocked(rules, con, dns, dns_ips=dns_ips):
+                    self.conntrack_drop(source, con)
 
     def apply_rules(self, source, rules):
         if self.is_ip6(source):
