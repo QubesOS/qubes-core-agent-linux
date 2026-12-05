@@ -26,11 +26,16 @@ table ip6 qubes {
    }
 
    chain forward {
-      type filter hook forward priority filter; policy accept;
+      type filter hook forward priority filter; policy drop;
       jump custom-forward
       ct state invalid counter drop
       ct state related,established accept
       oifgroup 2 counter drop
+      # Allow downstream qubes (group 2), shared hotspots (group 3),
+      # and local container/VM bridges.
+      iifgroup { 2, 3 } accept
+      iifgroup 0 meta iifkind "bridge" accept
+      counter
    }
 
    # These chains are reserved for end-users.  Qubes OS itself will
