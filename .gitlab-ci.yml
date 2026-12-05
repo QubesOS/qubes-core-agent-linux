@@ -4,6 +4,7 @@ checks:tests:
   before_script:
   - sudo dnf install -y python3-pip python3-gobject-base ShellCheck
       'pkgconfig(icu-uc)' sequoia-sqv GraphicsMagick librsvg2-tools
+      cargo rust rust-libc-devel
   - pip3 install --quiet -r ci/requirements.txt
   - git clone https://github.com/QubesOS/qubes-linux-utils ~/qubes-linux-utils
   - make -C ~/qubes-linux-utils/qrexec-lib all
