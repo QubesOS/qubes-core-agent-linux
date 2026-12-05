@@ -1,0 +1,19 @@
+[package]
+name = "qubes-connect-udp"
+version = "1.0.0"
+edition = "2021"
+rust-version = "1.63"
+license = "GPL-2.0-or-later"
+description = "UDP forwarding over qrexec: qvm-connect-udp and qubes.ConnectUDP"
+publish = false
+
+[lib]
+name = "connect_udp"
+
+[dependencies]
+libc = "0.2.139"
+
+[profile.release]
+# A failure in one thread ends the program instead of leaving a relay that
+# no longer forwards in one direction.
+panic = "abort"

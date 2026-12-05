@@ -16,6 +16,10 @@ pkgs
 # Compiled binaries
 /qubes-rpc/bin-qfile-unpacker
 /qubes-rpc/qubes-fs-tree-check
+/qubes-rpc/qvm-connect-udp
+/qubes-rpc/qubes.ConnectUDP
+/qubes-rpc/connect-udp/target/
+/qubes-rpc/connect-udp/Cargo.lock
 # SELinux stuff
 /selinux/*.if
 /selinux/*.pp

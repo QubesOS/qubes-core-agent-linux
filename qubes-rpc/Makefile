@@ -15,9 +15,28 @@ CFLAGS := $(DEBUG_FLAGS) -O2 -Wall -Wextra -Werror -fPIC -pie $(CFLAGS)
 LDFLAGS := $(DEBUG_FLAGS) -pie $(LDFLAGS)
 LDLIBS := -lqubes-rpc-filecopy -lqubes-pure
 
-.PHONY: all clean install
+# qvm-connect-udp and qubes.ConnectUDP are in Rust. By default cargo uses the
+# crates the distribution ships in /usr/share/cargo/registry and never the
+# network; set CARGO_OFFLINE= to fetch them from crates.io instead.
+CARGO ?= cargo
+CARGO_REGISTRY ?= /usr/share/cargo/registry
+CARGO_OFFLINE ?= --offline --config 'source.system.directory="$(CARGO_REGISTRY)"' \
+	--config 'source.crates-io.replace-with="system"'
+CARGO_TARGET_DIR ?= $(CURDIR)/connect-udp/target
+export CARGO_TARGET_DIR
 
-all:	vm-file-editor vm-log qopen-in-vm qfile-agent qfile-unpacker tar2qfile qubes-fs-tree-check bin-qfile-unpacker
+.PHONY: all clean install connect-udp check-connect-udp
+
+all:	vm-file-editor vm-log qopen-in-vm qfile-agent qfile-unpacker tar2qfile qubes-fs-tree-check bin-qfile-unpacker \
+	connect-udp
+
+connect-udp:
+	$(CARGO) build $(CARGO_OFFLINE) --release --manifest-path connect-udp/Cargo.toml
+	install -m 0755 $(CARGO_TARGET_DIR)/release/qvm-connect-udp qvm-connect-udp
+	install -m 0755 $(CARGO_TARGET_DIR)/release/connect-udp-service qubes.ConnectUDP
+
+check-connect-udp:
+	$(CARGO) test $(CARGO_OFFLINE) --release --manifest-path connect-udp/Cargo.toml
 
 ifdef DEVEL_BUILD
 # Ensure that these programs can find their shared libraries,
@@ -42,12 +61,14 @@ tar2qfile: tar2qfile.o gui-fatal.o
 
 clean:
 	-$(RM) -- qopen-in-vm qfile-agent qfile-unpacker tar2qfile vm-file-editor vm-log qubes-fs-tree-check bin-qfile-unpacker *.o
+	-$(RM) -- qvm-connect-udp qubes.ConnectUDP
+	-$(RM) -r -- connect-udp/target connect-udp/Cargo.lock
 
 install:
 	install -d $(DESTDIR)$(BINDIR)
 	install -t $(DESTDIR)$(BINDIR) \
 		qubes-open \
-		qvm-open-in-vm qvm-run-vm qvm-sync-clock
+		qvm-open-in-vm qvm-run-vm qvm-sync-clock qvm-connect-udp
 	$(LN) qvm-open-in-vm $(DESTDIR)$(BINDIR)/qvm-open-in-dvm
 	install -t $(DESTDIR)$(BINDIR) qvm-copy
 	$(LN) qvm-copy $(DESTDIR)$(BINDIR)/qvm-move-to-vm
@@ -72,7 +93,7 @@ install:
 	install -m 4755 bin-qfile-unpacker $(DESTDIR)$(BINDIR)/qfile-unpacker
 	install -d $(DESTDIR)$(QUBESRPCCMDDIR)
 	install -t $(DESTDIR)$(QUBESRPCCMDDIR) \
-		qubes.Filecopy qubes.OpenInVM qubes.VMShell \
+		qubes.Filecopy qubes.OpenInVM qubes.VMShell qubes.ConnectUDP \
 		qubes.VMRootShell \
 		qubes.VMExec \
 		qubes.VMRootExec \
