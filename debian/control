@@ -3,6 +3,7 @@ Section: admin
 Priority: extra
 Maintainer: unman <unman@thirdeyesecurity.org>
 Build-Depends:
+    cargo,
     config-package-dev,
     debhelper,
     desktop-file-utils,
@@ -10,6 +11,12 @@ Build-Depends:
     libpam0g-dev,
     libqubes-pure-dev (>= 4.3.2),
     libqubes-rpc-filecopy-dev (>= 4.3.2),
+    librust-bytes-dev (>= 1.2),
+    librust-futures-util-dev (>= 0.3.21),
+    librust-libc-dev (>= 0.2.139),
+    librust-socket2-dev (>= 0.4.4),
+    librust-tokio-dev (>= 1.24),
+    librust-tokio-util-dev (>= 0.7.3),
     libvchan-xen-dev,
     libxen-dev,
     lsb-release,
@@ -19,6 +26,7 @@ Build-Depends:
     python3-setuptools,
     qubesdb-dev,
     quilt,
+    rustc (>= 1.63),
     shared-mime-info,
     xserver-xorg-dev,
 Standards-Version: 4.4.0.1
