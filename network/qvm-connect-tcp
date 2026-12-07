@@ -36,7 +36,17 @@ if check_port "$PORT" && check_port "$LOCALPORT"; then
     if test "$LOCALPORT" -le 1023; then
         su="sudo"
     fi
-    ${su} socat TCP-LISTEN:"$LOCALPORT",reuseaddr,fork EXEC:"qrexec-client-vm \'$DOMAIN\' qubes.ConnectTCP+$PORT" &
+    # Larger vchan buffers (256 KiB each way instead of 64 KiB) move data
+    # faster, but each connection then shares 129 memory pages with the
+    # other qube instead of 33. The kernel lets a qube share 1024 pages
+    # unless the limit is raised (the GUI agent raises it), so use them
+    # only when it is.
+    client="qrexec-client-vm"
+    limit=$(cat /sys/module/xen_gntalloc/parameters/limit 2>/dev/null || true)
+    if [[ "$limit" =~ ^[0-9]+$ ]] && [ "$limit" -ge 16384 ]; then
+        client="$client --buffer-size=262144"
+    fi
+    ${su} socat TCP-LISTEN:"$LOCALPORT",reuseaddr,fork EXEC:"$client \'$DOMAIN\' qubes.ConnectTCP+$PORT" &
 else
     echo "Invalid port provided"
     print_usage
