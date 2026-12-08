@@ -14,7 +14,7 @@ DESCRIPTION
 ===========
 Files are copied to ~/QubesIncoming/<source VM name>/ in the destination VM.
 If a file with the same name already exists there, the destination VM asks
-whether to replace it, skip it, save it under another name, or stop copying.
+whether to replace it, skip it, save it under another name, or abort the copy.
 
 OPTIONS
 =======

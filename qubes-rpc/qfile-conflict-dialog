@@ -28,6 +28,16 @@ import subprocess
 import sys
 import unicodedata
 
+import gi
+
+try:
+    gi.require_version("Gtk", "3.0")
+    # pylint: disable=wrong-import-position
+    from gi.repository import GLib, Gtk, Pango
+except (ImportError, ValueError):
+    # no GTK (e.g. minimal template): an existing file stops the copy
+    Gtk = None  # pylint: disable=invalid-name
+
 OVERWRITE = b"o"
 SKIP = b"s"
 RENAME = b"r"
@@ -44,16 +54,12 @@ def printable(name):
 
 def ask(source, name, can_overwrite, suggestion, error):
     """Show the dialog. Returns (answer, new name, apply to all)."""
-    # pylint: disable=import-outside-toplevel
-    import gi
-
-    gi.require_version("Gtk", "3.0")
-    from gi.repository import GLib, Gtk, Pango
-
+    if Gtk is None:
+        raise RuntimeError("GTK is not available")
     dialog = Gtk.Dialog(title="File already exists")
     dialog.set_keep_above(True)
     dialog.set_position(Gtk.WindowPosition.CENTER)
-    dialog.add_button("Stop copying", Gtk.ResponseType.CANCEL)
+    dialog.add_button("Abort", Gtk.ResponseType.CANCEL)
     dialog.add_button("Continue", Gtk.ResponseType.OK)
     dialog.set_default_response(Gtk.ResponseType.OK)
 
@@ -72,13 +78,14 @@ def ask(source, name, can_overwrite, suggestion, error):
     add_label("").set_markup(
         f"Qube <b>{source_markup}</b> sent a file, but a file with this name "
         f"already exists in QubesIncoming/{source_markup}:")
-    add_label(printable(name), selectable=True).get_style_context().add_class(
-        "monospace")
+    add_label(printable(name), selectable=True,
+              margin_start=24).get_style_context().add_class("monospace")
     if error:
         add_label(error)
 
     # skip first, so that it is the default
     skip = Gtk.RadioButton.new_with_label(None, "Skip this file")
+    skip.set_margin_top(10)
     replace = Gtk.RadioButton.new_with_label_from_widget(
         skip, "Replace the existing file")
     replace.set_sensitive(can_overwrite)
@@ -91,7 +98,8 @@ def ask(source, name, can_overwrite, suggestion, error):
         box.pack_start(widget, False, False, 0)
 
     apply_all = Gtk.CheckButton(
-        label="Do the same for the remaining conflicts")
+        label="Do the same for the remaining conflicts",
+        margin_top=10, halign=Gtk.Align.END)
     box.pack_start(apply_all, False, False, 0)
 
     def update(*_args):
