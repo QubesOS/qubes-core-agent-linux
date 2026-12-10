@@ -47,4 +47,4 @@ else
   under_systemd && disable_persistent_usrlocal
 fi
 
-under_systemd && systemctl daemon-reload || exit 0
+exit 0
