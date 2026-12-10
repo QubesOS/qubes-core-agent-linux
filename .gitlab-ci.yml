@@ -4,6 +4,12 @@ checks:tests:
   before_script:
   - sudo dnf install -y python3-pip python3-gobject-base ShellCheck
       'pkgconfig(icu-uc)' sequoia-sqv GraphicsMagick librsvg2-tools
+      cargo rust rust-bytes-devel rust-futures-util-devel rust-libc-devel
+      rust-socket2-devel
+      rust-tokio-devel rust-tokio+io-util-devel rust-tokio+macros-devel
+      rust-tokio+net-devel rust-tokio+process-devel rust-tokio+rt-devel
+      rust-tokio+sync-devel rust-tokio+time-devel rust-tokio-util-devel
+      rust-tokio-util+codec-devel
   - pip3 install --quiet -r ci/requirements.txt
   - git clone https://github.com/QubesOS/qubes-linux-utils ~/qubes-linux-utils
   - make -C ~/qubes-linux-utils/qrexec-lib all
