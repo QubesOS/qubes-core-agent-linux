@@ -81,6 +81,32 @@ def get_dns_resolved():
         dns = [entry for entry in dns if entry[0] == 0]
     return [IPv4Address(bytes(addr)) for ifindex, family, addr in dns]
 
+def _flush_dns_conntrack(qubesdb_dns):
+    """Delete IPv4 UDP/TCP port-53 conntrack entries for Qubes DNS addresses."""
+    for vm_nameserver in qubesdb_dns:
+        vm_ns_ = str(vm_nameserver)
+        for proto in ("udp", "tcp"):
+            try:
+                subprocess.run(
+                    [
+                        "conntrack",
+                        "-D",
+                        "--family",
+                        "ipv4",
+                        "--proto",
+                        proto,
+                        "--dport",
+                        "53",
+                        "--dst",
+                        vm_ns_,
+                    ],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    check=False,
+                )
+            except FileNotFoundError:
+                return
+
 def install_firewall_rules(dns):
     qdb = qubesdb.QubesDB()
     qubesdb_dns = []
@@ -108,7 +134,7 @@ def install_firewall_rules(dns):
         'chain dnat-dns {',
         'type nat hook prerouting priority dstnat; policy accept;',
     ]
-    dns_resolved = get_dns_resolved()
+    dns_resolved = dns
     if not dns_resolved:
         # User has no IPv4 DNS set in sys-net. Maybe IPv6 only environment.
         # Or maybe user wants to enforce DNS-Over-HTTPS.
@@ -148,7 +174,16 @@ def install_firewall_rules(dns):
                          "qubes-firewall.service"
         ])
 
-    os.execvp("nft", ("nft", "--", "\n".join(preamble + rules)))
+    nft = subprocess.run(
+        ["nft", "-f", "-"],
+        input="\n".join(preamble + rules) + "\n",
+        text=True,
+        check=False,
+    )
+    if nft.returncode != 0:
+        # nft already printed the reason; preserve its exit status as execvp did
+        sys.exit(nft.returncode)
+    _flush_dns_conntrack(qubesdb_dns)
 
 if __name__ == '__main__':
     install_firewall_rules(get_dns_resolved())
