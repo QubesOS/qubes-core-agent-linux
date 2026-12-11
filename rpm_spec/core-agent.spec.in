@@ -1102,6 +1102,7 @@ rm -f %{name}-%{version}
 %{python3_sitelib}/qubesagent/firewall.py*
 %{python3_sitelib}/qubesagent/test_firewall.py*
 %{python3_sitelib}/qubesagent/vmexec.py*
+%{python3_sitelib}/qubesagent/test_qubes_iptables.py*
 %{python3_sitelib}/qubesagent/test_vmexec.py*
 %{python3_sitelib}/qubesagent/xdg.py*
 %{python3_sitelib}/qubesagent/test_xdg.py*
