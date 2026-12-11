@@ -112,6 +112,12 @@ update_qubesconfig() {
     #/usr/lib/qubes/update-proxy-configs
     # Archlinux pacman configuration is handled in update_finalize
 
+    # Remove any leaked pacman master secret key on disk and rotate keyring
+    if [ -x /usr/lib/qubes/fix-pacman-keyring ]; then
+        /usr/lib/qubes/fix-pacman-keyring || \
+            echo "WARNING: /usr/lib/qubes/fix-pacman-keyring failed; run it manually as root to finish remediation." >&2
+    fi
+
     if ! [ -r /etc/dconf/profile/user ]; then
         mkdir -p /etc/dconf/profile
         echo "user-db:user" >> /etc/dconf/profile/user
