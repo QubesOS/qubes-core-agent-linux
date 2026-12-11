@@ -1104,6 +1104,7 @@ rm -f %{name}-%{version}
 %{python3_sitelib}/qubesagent/vmexec.py*
 %{python3_sitelib}/qubesagent/test_vmexec.py*
 %{python3_sitelib}/qubesagent/xdg.py*
+%{python3_sitelib}/qubesagent/test_setup_dnat_to_ns.py*
 %{python3_sitelib}/qubesagent/test_xdg.py*
 %{python3_sitelib}/qubesagent/test_tools.py*
 %{python3_sitelib}/qubesagent/test_getimgrgba.py*
