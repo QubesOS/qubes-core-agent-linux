@@ -1,0 +1,10 @@
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Type = Package
+Target = qubes-vm-core
+
+[Action]
+Description = Wiping ephemeral pacman keyring secret key from RAM...
+When = PostTransaction
+Exec = /usr/lib/qubes/fix-pacman-keyring --wipe-ramfs

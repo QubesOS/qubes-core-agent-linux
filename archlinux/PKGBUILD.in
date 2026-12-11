@@ -116,7 +116,7 @@ package_qubes-vm-core() {
     echo "
 # This MUST be a ramfs, not a tmpfs!  The data here is incredibly sensitive
 # (allows root access) and must not be leaked to disk.
-tmpfs                   /etc/pacman.d/gnupg/private-keys-v1.d       ramfs   defaults,noexec,nosuid,nodev,mode=600    0 0" >> "$pkgdir/etc/fstab.qubes"
+tmpfs                   /etc/pacman.d/gnupg/private-keys-v1.d       ramfs   defaults,noexec,nosuid,nodev,mode=000    0 0" >> "$pkgdir/etc/fstab.qubes"
 
     # Install systemd script allowing to automount /lib/modules
     install -m 644 "archlinux/PKGBUILD.qubes-ensure-lib-modules.service" "${pkgdir}/usr/lib/systemd/system/qubes-ensure-lib-modules.service"
@@ -131,6 +131,7 @@ tmpfs                   /etc/pacman.d/gnupg/private-keys-v1.d       ramfs   defa
 
     # Install pacman hook to notify dom0 about successful upgrade
     install -m 644 "archlinux/PKGBUILD.qubes-post-upgrade.hook" "${pkgdir}/usr/share/libalpm/hooks/qubes-post-upgrade.hook"
+    install -m 644 "archlinux/PKGBUILD.qubes-pacman-keyring-wipe.hook" "${pkgdir}/usr/share/libalpm/hooks/99-qubes-pacman-keyring-wipe.hook"
 
     # Install pacman.d drop-ins (at least 1 drop-in must be installed or pacman will fail)
     mkdir -p -m 0755 "${pkgdir}/etc/pacman.d"
@@ -139,6 +140,9 @@ tmpfs                   /etc/pacman.d/gnupg/private-keys-v1.d       ramfs   defa
     # Install upgrade check scripts
     install -m 0755 "package-managers/upgrades-installed-check" "${pkgdir}/usr/lib/qubes/"
     install -m 0755 "package-managers/upgrades-status-notify" "${pkgdir}/usr/lib/qubes/"
+
+    # Install pacman keyring remediation script
+    install -m 0755 "archlinux/PKGBUILD.qubes-fix-pacman-keyring" "${pkgdir}/usr/lib/qubes/fix-pacman-keyring"
 
     # Patch for /etc/sudoers default secure_path
     install -d -m 0750 "${pkgdir}/etc/sudoers.d"

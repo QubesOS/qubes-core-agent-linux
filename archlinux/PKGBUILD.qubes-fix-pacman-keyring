@@ -1,0 +1,719 @@
+#!/bin/bash
+# Remediate Arch Linux TemplateVM/StandaloneVM pacman master secret keys leaked
+# on disk beneath /etc/pacman.d/gnupg/private-keys-v1.d
+# (QubesOS/qubes-issues#11350, QubesOS/qubes-issues#6242).
+
+set -euo pipefail
+
+export LC_ALL=C
+
+DEFAULT_GNUPG_DIR="/etc/pacman.d/gnupg"
+KEYRING_IMPORT_DIR="/usr/share/pacman/keyrings"
+FSTAB_FILE="/etc/fstab"
+WIPE_STAMP="/run/qubes-pacman-keyring-wipe"
+WIPE_HOOK="/usr/share/libalpm/hooks/99-qubes-pacman-keyring-wipe.hook"
+PACMAN_LOCK="/var/lib/pacman/db.lck"
+
+# Master key fingerprints leaked on disk in published Qubes OS Arch Linux
+# templates prior to the qubes-builder-archlinux fix. Because those template
+# RPMs were publicly distributed, these keys must be removed even if the
+# on-disk .key file was already deleted manually.
+KNOWN_LEAKED_FPRS=(
+    "D0DFB65F1E37337226101CCDCF604280EE35424D" # 4.2.0-202309141139
+    "186FDB9F15167AF7FBD7C0FD21DE326709E65358" # 4.2.0-202403061411
+    "3068CE550A4D57DAC6CB99D92CC39D94E94B198D" # 4.2.0-202403302353
+    "E0634014AE70709CB310F46B0753BF588E9722B0" # 4.3.0-202501201153
+    "A9B17C5459D552CA8847577F1FE30A1EDB2F6A7F" # 4.3.0-202507090759
+    "E8C8BEC0F2ED6279D7E52BB0F0F652C8599F45C3" # 4.3.0-202603132335
+    "3FF924EEA0351AFC5418560C1EFEB636D53371BA" # 4.3.0-202608190001
+    "AE7A3801087F0E24C076ED422B7E5AB1408F9C04" # 99.0.0-202610291037 (devel)
+)
+
+declare -a ACTIVE_BIND_DIRS=()
+declare -a ACTIVE_BACKUP_DIRS=()
+declare -a ACTIVE_TEMP_RAMFS=()
+
+cleanup() {
+    local d
+    for d in "${ACTIVE_BIND_DIRS[@]}"; do
+        [ -n "$d" ] || continue
+        umount "$d" 2>/dev/null || umount -l "$d" 2>/dev/null || true
+        rmdir "$d" 2>/dev/null || true
+    done
+    if [ ! -d /run/systemd/system ]; then
+        for d in "${ACTIVE_TEMP_RAMFS[@]}"; do
+            [ -n "$d" ] || continue
+            gpgconf --homedir "${d%/private-keys-v1.d}" --kill all 2>/dev/null || true
+            umount "$d" 2>/dev/null || true
+        done
+    fi
+    for d in "${ACTIVE_BACKUP_DIRS[@]}"; do
+        [ -n "$d" ] && [ -d "$d" ] && rm -rf -- "$d"
+    done
+}
+trap cleanup EXIT
+
+is_dir_mountpoint() {
+    local dir="$1"
+    local parent="${dir%/*}"
+    [ -d "$dir" ] || return 1
+    if mountpoint -q "$dir" 2>/dev/null; then
+        return 0
+    fi
+    local dev_dir dev_parent
+    dev_dir="$(stat -c "%d" "$dir" 2>/dev/null || echo "")"
+    dev_parent="$(stat -c "%d" "$parent" 2>/dev/null || echo "")"
+    [ -n "$dev_dir" ] && [ -n "$dev_parent" ] && [ "$dev_dir" != "$dev_parent" ]
+}
+
+get_mount_fstype() {
+    local dir="$1"
+    if ! is_dir_mountpoint "$dir"; then
+        return 1
+    fi
+    stat -f -c "%T" "$dir" 2>/dev/null || echo ""
+}
+
+is_privkeys_ramfs() {
+    local dir="$1"
+    [ "$(get_mount_fstype "$dir" || true)" = "ramfs" ]
+}
+
+ensure_fstab_ramfs() {
+    local privkeys_dir="$1"
+    if [ ! -f "$FSTAB_FILE" ] || [ ! -s "$FSTAB_FILE" ]; then
+        return 0
+    fi
+
+    local existing_fstype
+    existing_fstype="$(awk -v mp="$privkeys_dir" '
+        /^[[:space:]]*#/ || /^[[:space:]]*$/ { next }
+        $2 == mp { print $3; exit }
+    ' "$FSTAB_FILE" 2>/dev/null || true)"
+
+    if [ -z "$existing_fstype" ]; then
+        cat >> "$FSTAB_FILE" <<FSTABEOF || \
+            echo "WARNING: failed to append ramfs entry for ${privkeys_dir} to ${FSTAB_FILE}" >&2
+
+# This MUST be a ramfs, not a tmpfs!  The data here is incredibly sensitive
+# (allows root access) and must not be leaked to disk.
+tmpfs                   ${privkeys_dir}       ramfs   defaults,noexec,nosuid,nodev,mode=000    0 0
+FSTABEOF
+    elif [ "$existing_fstype" = "tmpfs" ]; then
+        # Legacy Qubes R4.0/R4.1 templates mounted tmpfs, which can swap keys to disk.
+        # Upgrade only the fstype column to ramfs while preserving user fstab entries.
+        local tmp_fstab
+        if tmp_fstab="$(mktemp "${FSTAB_FILE}.qubes-fix.XXXXXX" 2>/dev/null)"; then
+            if awk -v mp="$privkeys_dir" '
+                !/^[[:space:]]*#/ && NF >= 3 && $2 == mp && $3 == "tmpfs" {
+                    $3 = "ramfs"
+                    print $1 "\t" $2 "\t" $3 "\t" ($4 == "" ? "defaults" : $4) "\t" ($5 == "" ? "0" : $5) "\t" ($6 == "" ? "0" : $6)
+                    next
+                }
+                { print }
+            ' "$FSTAB_FILE" > "$tmp_fstab"; then
+                chmod --reference="$FSTAB_FILE" "$tmp_fstab" 2>/dev/null || chmod 0644 "$tmp_fstab"
+                chown --reference="$FSTAB_FILE" "$tmp_fstab" 2>/dev/null || true
+                mv -f -- "$tmp_fstab" "$FSTAB_FILE"
+                echo "Upgraded ${FSTAB_FILE} entry for ${privkeys_dir} from tmpfs to ramfs." >&2
+            else
+                rm -f -- "$tmp_fstab"
+            fi
+        fi
+    elif [ "$existing_fstype" != "ramfs" ]; then
+        echo "WARNING: ${FSTAB_FILE} mounts ${privkeys_dir} as '${existing_fstype}' instead of 'ramfs'; leaving custom entry untouched." >&2
+    fi
+}
+
+write_readme() {
+    local target="$1"
+    cat > "$target" <<'READMEEOF'
+# Why is this directory immutable?
+
+In QubesOS, a TemplateVM’s root volume is readable by all AppVMs based on it.
+Therefore, it cannot be used to store secret data.
+
+Pacman relies on the secrecy of its master key, which is normally stored in
+`/etc/pacman.d/gnupg/private-keys-v1.d`.  Anyone who has this key can sign
+packages that Pacman will accept.  Therefore, this key must not be stored on the
+root volume.  Furthermore, a user might (quite reasonably) assume that there is
+no sensitive information on a TemplateVM’s private volume unless they have added
+it explicitly.  So the master key cannot be stored there either.
+
+The only remaining option is to use an ephemeral key that is only kept in
+memory.  That is what QubesOS does: during the build process, a ramfs is mounted
+over /etc/pacman.d/gnupg/private-keys-v1.d, so that the secret key is kept in
+memory.  When the ramfs is unmounted, the key is destroyed along with it.
+
+There is one remaining problem: relying on a mount point is not fail-safe.  If
+the ramfs fails to mount, or if the user later runs operations like
+`pacman-key --init`, a new master key will be generated.  It will later be
+leaked to AppVMs based on this template.
+
+To prevent this potentially disasterous failure, QubesOS marks the directory as
+immutable.  This ensures that nobody (not even root) can create any files in it.
+When GPG tries to write its secret key to disk, it will fail, preventing any
+leakage.
+
+P.S.: Why a ramfs and not a tmpfs?  Data on a ramfs can never be paged out to
+disk, which ensures that this key is never leaked to swap partitions.  GPG
+internally locks its memory into RAM to prevent similar problems.
+READMEEOF
+}
+
+harden_disk_privkeys_dir() {
+    local disk_dir="$1"
+    local privkeys_mounted="$2"
+    local gnupg_dir="$3"
+    local extra_files="$4"
+
+    local need_disk_fix=0
+    if [ ! -d "$disk_dir" ] || [ -n "$extra_files" ] || [ ! -f "${disk_dir}/README" ]; then
+        need_disk_fix=1
+    else
+        local cur_mode cur_attrs
+        cur_mode="$(stat -c "%a" "$disk_dir" 2>/dev/null || echo "")"
+        if [ "$cur_mode" != "0" ]; then
+            need_disk_fix=1
+        fi
+        if command -v lsattr >/dev/null 2>&1; then
+            cur_attrs="$(lsattr -d "$disk_dir" 2>/dev/null | awk '{print $1}' || true)"
+            if [ -n "$cur_attrs" ] && [[ "$cur_attrs" != *i* ]]; then
+                need_disk_fix=1
+            fi
+        fi
+    fi
+
+    if [ "$need_disk_fix" -eq 0 ]; then
+        return 0
+    fi
+
+    if [ "$privkeys_mounted" -eq 0 ]; then
+        gpgconf --homedir "$gnupg_dir" --kill all 2>/dev/null || true
+    fi
+    if [ -d "$disk_dir" ]; then
+        chattr -R -i -- "$disk_dir" 2>/dev/null || true
+    fi
+    mkdir -p -- "$disk_dir"
+    chmod 0700 -- "$disk_dir"
+    if [ -n "$extra_files" ]; then
+        echo "Removing leaked pacman secret key file(s) from disk under ${gnupg_dir}..." >&2
+        find "$disk_dir" -mindepth 1 -maxdepth 1 ! -name README -exec rm -rf -- {} +
+    fi
+    if [ ! -f "${disk_dir}/README" ]; then
+        write_readme "${disk_dir}/README"
+    fi
+    chmod 0644 -- "${disk_dir}/README"
+    chmod 0000 -- "$disk_dir"
+    chattr -R +i -- "$disk_dir" 2>/dev/null || true
+}
+
+scrub_ephemeral_revocs() {
+    local gnupg_dir="$1"
+    local -a gpg_cmd=(gpg --homedir "$gnupg_dir" --no-permission-warning --batch)
+    [ -d "${gnupg_dir}/openpgp-revocs.d" ] || return 0
+
+    local kfpr
+    for kfpr in "${KNOWN_LEAKED_FPRS[@]}"; do
+        rm -f -- "${gnupg_dir}/openpgp-revocs.d/${kfpr}.rev"
+    done
+
+    local mfpr
+    while IFS= read -r mfpr; do
+        [ -n "$mfpr" ] && rm -f -- "${gnupg_dir}/openpgp-revocs.d/${mfpr}.rev"
+    done < <("${gpg_cmd[@]}" --list-keys --with-colons "Pacman Keyring Master Key <pacman@localhost>" 2>/dev/null |         awk -F: '$1 == "pub" { in_pub = 1 } $1 == "fpr" && in_pub { print $10; in_pub = 0 }' || true)
+}
+
+wipe_ramfs_secret_keys() {
+    local gnupg_dir="$1"
+    local privkeys_dir="${gnupg_dir}/private-keys-v1.d"
+
+    [ -d "$gnupg_dir" ] || return 0
+    gpgconf --homedir "$gnupg_dir" --kill all 2>/dev/null || true
+
+    if is_privkeys_ramfs "$privkeys_dir"; then
+        find "$privkeys_dir" -mindepth 1 -maxdepth 1 -type f -name '*.key' -delete 2>/dev/null || true
+        chmod 0000 -- "$privkeys_dir" 2>/dev/null || true
+    fi
+
+    rm -f -- "${gnupg_dir}/pubring.gpg~" \
+             "${gnupg_dir}/trustdb.gpg~" \
+             "${gnupg_dir}/random_seed" \
+             "${gnupg_dir}"/S.gpg-agent* \
+             "${gnupg_dir}/S.dirmngr" \
+             "${gnupg_dir}/S.keyboxd"
+}
+
+run_wipe_ramfs_mode() {
+    if [ ! -f "$WIPE_STAMP" ] || [ -L "$WIPE_STAMP" ]; then
+        return 0
+    fi
+    local line
+    while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        if [ -d "$line" ] && [ ! -L "$line" ]; then
+            wipe_ramfs_secret_keys "$line"
+        fi
+    done < "$WIPE_STAMP"
+    rm -f -- "$WIPE_STAMP"
+    return 0
+}
+
+rollback_keyring() {
+    local gnupg_dir="$1"
+    local backup_dir="$2"
+    echo "ERROR: pacman keyring remediation failed for ${gnupg_dir}; restoring previous keyring state." >&2
+    gpgconf --homedir "$gnupg_dir" --kill all 2>/dev/null || true
+    if [ -n "$backup_dir" ] && [ -d "$backup_dir" ]; then
+        local f
+        for f in pubring.gpg trustdb.gpg pubring.kbx tofu.db secring.gpg; do
+            if [ -f "${backup_dir}/${f}" ]; then
+                cp -a -- "${backup_dir}/${f}" "${gnupg_dir}/${f}" || true
+            fi
+        done
+        if [ -d "${backup_dir}/public-keys.d" ]; then
+            rm -rf -- "${gnupg_dir}/public-keys.d" || true
+            cp -a -- "${backup_dir}/public-keys.d" "${gnupg_dir}/public-keys.d" || true
+        fi
+    fi
+    if is_privkeys_ramfs "${gnupg_dir}/private-keys-v1.d"; then
+        find "${gnupg_dir}/private-keys-v1.d" -mindepth 1 -maxdepth 1 -type f -name '*.key' -delete 2>/dev/null || true
+    fi
+}
+
+populate_keyrings() {
+    local gnupg_dir="$1"
+    if pacman-key --gpgdir "$gnupg_dir" --populate; then
+        return 0
+    fi
+
+    # Fallback if a third-party keyring in KEYRING_IMPORT_DIR fails: populate
+    # each keyring individually so Arch and Qubes keyrings still succeed.
+    local kr kr_file
+    local core_failed=0
+    local -A handled=()
+
+    for kr in archlinux qubesos-vm qubesos-devel; do
+        if [ -f "${KEYRING_IMPORT_DIR}/${kr}.gpg" ]; then
+            handled["$kr"]=1
+            if ! pacman-key --gpgdir "$gnupg_dir" --populate "$kr"; then
+                if [ "$kr" = "archlinux" ] || [ "$kr" = "qubesos-vm" ]; then
+                    core_failed=1
+                fi
+            fi
+        fi
+    done
+
+    for kr_file in "${KEYRING_IMPORT_DIR}"/*.gpg; do
+        [ -f "$kr_file" ] || continue
+        kr="${kr_file##*/}"
+        kr="${kr%.gpg}"
+        [ -n "${handled[$kr]+x}" ] && continue
+        pacman-key --gpgdir "$gnupg_dir" --populate "$kr" || \
+            echo "WARNING: failed to populate third-party keyring '${kr}'" >&2
+    done
+
+    pacman-key --gpgdir "$gnupg_dir" --updatedb || core_failed=1
+    return "$core_failed"
+}
+
+remediate_gnupg_dir() {
+    local gnupg_dir="$1"
+    local is_default="$2"
+    local privkeys_dir="${gnupg_dir}/private-keys-v1.d"
+    local -a gpg_cmd=(gpg --homedir "$gnupg_dir" --no-permission-warning --batch)
+
+    if [ -L "$gnupg_dir" ] || [ -L "$privkeys_dir" ]; then
+        echo "WARNING: unexpected symlink at ${gnupg_dir}; skipping remediation" >&2
+        return 0
+    fi
+
+    if [ "$is_default" -eq 1 ]; then
+        ensure_fstab_ramfs "$privkeys_dir"
+    fi
+
+    if [ ! -d "$gnupg_dir" ] || { [ ! -f "${gnupg_dir}/pubring.gpg" ] && [ ! -f "${gnupg_dir}/pubring.kbx" ] && [ ! -d "${gnupg_dir}/public-keys.d" ]; }; then
+        return 0
+    fi
+
+    local privkeys_mounted=0
+    local mount_fstype=""
+    if is_dir_mountpoint "$privkeys_dir"; then
+        privkeys_mounted=1
+        mount_fstype="$(get_mount_fstype "$privkeys_dir" || true)"
+    fi
+
+    local bind_dir=""
+    local disk_privkeys_dir=""
+    if [ "$privkeys_mounted" -eq 1 ]; then
+        bind_dir="$(mktemp -d "${TMPDIR:-/tmp}/qubes-pacman-gnupg.XXXXXX")"
+        if mount --bind "$gnupg_dir" "$bind_dir" 2>/dev/null; then
+            ACTIVE_BIND_DIRS+=("$bind_dir")
+            mount --make-private "$bind_dir" 2>/dev/null || true
+            if is_dir_mountpoint "${bind_dir}/private-keys-v1.d"; then
+                echo "WARNING: bind mount did not expose underlying private-keys-v1.d; skipping disk inspection" >&2
+            else
+                disk_privkeys_dir="${bind_dir}/private-keys-v1.d"
+            fi
+        else
+            rmdir "$bind_dir" 2>/dev/null || true
+            bind_dir=""
+            echo "WARNING: cannot bind-mount ${gnupg_dir} to inspect on-disk private-keys-v1.d; checking known compromised keys only" >&2
+        fi
+    else
+        disk_privkeys_dir="$privkeys_dir"
+    fi
+
+    local -A leaked_fpr_map=()
+    local -a disk_keygrips=()
+    local extra_disk_files=""
+    local legacy_secring=0
+
+    if [ -s "${gnupg_dir}/secring.gpg" ]; then
+        legacy_secring=1
+    fi
+
+    if [ -n "$disk_privkeys_dir" ] && [ -d "$disk_privkeys_dir" ]; then
+        extra_disk_files="$(find "$disk_privkeys_dir" -mindepth 1 ! -name README 2>/dev/null || true)"
+        local kf kg
+        while IFS= read -r kf; do
+            [ -n "$kf" ] || continue
+            case "$kf" in
+                *.key)
+                    kg="${kf##*/}"
+                    kg="${kg%.key}"
+                    disk_keygrips+=("${kg^^}")
+                    ;;
+            esac
+        done < <(find "$disk_privkeys_dir" -mindepth 1 -maxdepth 1 -type f -name '*.key' 2>/dev/null || true)
+    fi
+
+    # Map any leaked on-disk keygrips to primary key fingerprints in the keyring
+    if [ "${#disk_keygrips[@]}" -gt 0 ]; then
+        local kg_list fpr
+        kg_list="$(printf '%s\n' "${disk_keygrips[@]}")"
+        while IFS= read -r fpr; do
+            [ -n "$fpr" ] && leaked_fpr_map["$fpr"]=1
+        done < <("${gpg_cmd[@]}" --list-keys --with-colons --with-keygrip 2>/dev/null | \
+            awk -F: -v kgs="$kg_list" '
+                BEGIN {
+                    n = split(kgs, arr, "\n")
+                    for (i = 1; i <= n; i++) {
+                        if (arr[i] != "") keygrips[arr[i]] = 1
+                    }
+                }
+                $1 == "pub" { cur_fpr = "" }
+                $1 == "fpr" && cur_fpr == "" { cur_fpr = $10 }
+                $1 == "grp" && cur_fpr != "" && ($10 in keygrips) { print cur_fpr }
+            ')
+    fi
+
+    # Also detect any known publicly-leaked official template master keys in
+    # pubring/keybox or trustdb.gpg (even if .key was already deleted manually).
+    local pub_fprs ownertrust_fprs kfpr
+    pub_fprs="$("${gpg_cmd[@]}" --list-keys --with-colons 2>/dev/null | awk -F: '$1 == "pub" { in_pub = 1 } $1 == "fpr" && in_pub { print $10; in_pub = 0 }' || true)"
+    ownertrust_fprs="$("${gpg_cmd[@]}" --export-ownertrust 2>/dev/null | awk -F: '/^[0-9A-Fa-f]{40}:/ { print toupper($1) }' || true)"
+    for kfpr in "${KNOWN_LEAKED_FPRS[@]}"; do
+        if grep -qxF "$kfpr" <<< "$pub_fprs" || grep -qxF "$kfpr" <<< "$ownertrust_fprs"; then
+            leaked_fpr_map["$kfpr"]=1
+        fi
+    done
+
+    # Fast path: no compromised master key detected
+    if [ "${#leaked_fpr_map[@]}" -eq 0 ] && [ "$legacy_secring" -eq 0 ]; then
+        # Clean up any leftover revocation certificates for pacman master keys
+        scrub_ephemeral_revocs "$gnupg_dir"
+        if [ "$is_default" -eq 1 ] && [ -n "$disk_privkeys_dir" ]; then
+            harden_disk_privkeys_dir "$disk_privkeys_dir" "$privkeys_mounted" "$gnupg_dir" "$extra_disk_files"
+        fi
+        return 0
+    fi
+
+    # Compromised key(s) detected: also ensure fstab entry for custom GPGDir
+    if [ "$is_default" -eq 0 ]; then
+        ensure_fstab_ramfs "$privkeys_dir"
+    fi
+
+    local -a leaked_fprs=()
+    for kfpr in "${!leaked_fpr_map[@]}"; do
+        leaked_fprs+=("$kfpr")
+    done
+
+    echo "Rotating compromised pacman master key(s) in ${gnupg_dir}: ${leaked_fprs[*]:-(legacy secring.gpg)}" >&2
+
+    # Ensure ramfs is mounted on private-keys-v1.d BEFORE deleting on-disk .key
+    # files or modifying pubring/trustdb, so failures in unprivileged chroots
+    # leave detection evidence intact for the real TemplateVM run.
+    if [ "$privkeys_mounted" -eq 1 ] && [ "$mount_fstype" = "tmpfs" ]; then
+        # Replace legacy tmpfs mount with non-swappable ramfs
+        gpgconf --homedir "$gnupg_dir" --kill all 2>/dev/null || true
+        if umount "$privkeys_dir" 2>/dev/null; then
+            privkeys_mounted=0
+            mount_fstype=""
+        fi
+    fi
+
+    if ! is_privkeys_ramfs "$privkeys_dir"; then
+        mkdir -p -- "$privkeys_dir" 2>/dev/null || true
+        if mount -t ramfs -o noexec,nosuid,nodev,mode=000 pacman-privkeys "$privkeys_dir" 2>/dev/null; then
+            ACTIVE_TEMP_RAMFS+=("$privkeys_dir")
+            privkeys_mounted=1
+            mount_fstype="ramfs"
+            # Re-point disk_privkeys_dir to a bind mount of the parent so we
+            # scrub and verify the underlying disk beneath the new ramfs mount.
+            if [ -z "$bind_dir" ]; then
+                bind_dir="$(mktemp -d "${TMPDIR:-/tmp}/qubes-pacman-gnupg.XXXXXX")"
+                if mount --bind "$gnupg_dir" "$bind_dir" 2>/dev/null; then
+                    ACTIVE_BIND_DIRS+=("$bind_dir")
+                    mount --make-private "$bind_dir" 2>/dev/null || true
+                    if ! is_dir_mountpoint "${bind_dir}/private-keys-v1.d"; then
+                        disk_privkeys_dir="${bind_dir}/private-keys-v1.d"
+                    else
+                        disk_privkeys_dir=""
+                    fi
+                else
+                    rmdir "$bind_dir" 2>/dev/null || true
+                    bind_dir=""
+                    disk_privkeys_dir=""
+                fi
+            fi
+        fi
+    fi
+
+    if ! is_privkeys_ramfs "$privkeys_dir"; then
+        echo "ERROR: cannot mount ramfs on ${privkeys_dir}; refusing to rotate pacman master key onto persistent disk." >&2
+        echo "Run /usr/lib/qubes/fix-pacman-keyring as root inside the running TemplateVM." >&2
+        return 1
+    fi
+
+    gpgconf --homedir "$gnupg_dir" --kill all 2>/dev/null || true
+
+    # Back up keyring files so any unexpected failure leaves pacman functional
+    local backup_dir
+    backup_dir="$(mktemp -d "${TMPDIR:-/tmp}/qubes-pacman-backup.XXXXXX")"
+    ACTIVE_BACKUP_DIRS+=("$backup_dir")
+    local f
+    for f in pubring.gpg trustdb.gpg pubring.kbx tofu.db secring.gpg; do
+        if [ -f "${gnupg_dir}/${f}" ]; then
+            cp -a -- "${gnupg_dir}/${f}" "${backup_dir}/${f}"
+        fi
+    done
+    if [ -d "${gnupg_dir}/public-keys.d" ]; then
+        cp -a -- "${gnupg_dir}/public-keys.d" "${backup_dir}/public-keys.d"
+    fi
+
+    # Record non-revoked keys validly locally signed by the compromised key(s)
+    # so custom keys and non-packaged release keys (e.g. devel) stay trusted.
+    local -a pre_lsigned_fprs=()
+    if [ "${#leaked_fprs[@]}" -gt 0 ]; then
+        local leaked_fpr_list leaked_keyid_list lfpr
+        leaked_fpr_list="$(printf '%s\n' "${leaked_fprs[@]}")"
+        leaked_keyid_list="$(for kfpr in "${leaked_fprs[@]}"; do printf '%s\n' "${kfpr: -16}"; done)"
+
+        while IFS= read -r lfpr; do
+            [ -n "$lfpr" ] && pre_lsigned_fprs+=("$lfpr")
+        done < <("${gpg_cmd[@]}" --with-colons --check-signatures 2>/dev/null | \
+            awk -F: -v fprs="$leaked_fpr_list" -v kids="$leaked_keyid_list" '
+                BEGIN {
+                    n = split(fprs, a, "\n")
+                    for (i = 1; i <= n; i++) if (a[i] != "") leaked_fpr[a[i]] = 1
+                    m = split(kids, b, "\n")
+                    for (i = 1; i <= m; i++) if (b[i] != "") leaked_kid[b[i]] = 1
+                }
+                $1 == "pub" {
+                    cur_fpr = ""
+                    cur_valid = $2
+                    cur_flags = $12
+                    is_master = 0
+                    emitted = 0
+                }
+                $1 == "fpr" && cur_fpr == "" { cur_fpr = $10 }
+                $1 == "uid" && $10 == "Pacman Keyring Master Key <pacman@localhost>" { is_master = 1 }
+                $1 == "sig" && $2 == "!" && ($5 in leaked_kid) && $11 ~ /l$/ {
+                    if (cur_fpr != "" && !(cur_fpr in leaked_fpr) && !is_master &&
+                        cur_valid != "r" && cur_valid != "e" && cur_flags !~ /D/ && !emitted) {
+                        print cur_fpr
+                        emitted = 1
+                    }
+                }
+            ')
+    fi
+
+    # Delete compromised master key(s) from keyring, openpgp-revocs.d, and trustdb.gpg
+    for kfpr in "${leaked_fprs[@]}"; do
+        if "${gpg_cmd[@]}" --list-keys "$kfpr" >/dev/null 2>&1; then
+            "${gpg_cmd[@]}" --yes --delete-secret-keys "$kfpr" >/dev/null 2>&1 || true
+            if ! "${gpg_cmd[@]}" --yes --delete-keys "$kfpr" >/dev/null 2>&1; then
+                rollback_keyring "$gnupg_dir" "$backup_dir"
+                return 1
+            fi
+        fi
+        rm -f -- "${gnupg_dir}/openpgp-revocs.d/${kfpr}.rev"
+    done
+    rm -f -- "${gnupg_dir}/pubring.gpg~" "${gnupg_dir}/trustdb.gpg~"
+
+    # Scrub any residual ownertrust entries for compromised master keys while
+    # preserving all custom user ownertrust settings.
+    if [ "${#leaked_fprs[@]}" -gt 0 ]; then
+        local leaked_regex
+        leaked_regex="$(printf '%s|' "${leaked_fprs[@]}")"
+        leaked_regex="${leaked_regex%|}"
+        if "${gpg_cmd[@]}" --export-ownertrust 2>/dev/null > "${backup_dir}/ownertrust.raw"; then
+            if grep -Eiq "^(${leaked_regex}):" "${backup_dir}/ownertrust.raw"; then
+                grep -Eiv "^(${leaked_regex}):" "${backup_dir}/ownertrust.raw" > "${backup_dir}/ownertrust.filtered" || true
+                rm -f -- "${gnupg_dir}/trustdb.gpg"
+                "${gpg_cmd[@]}" --import-ownertrust "${backup_dir}/ownertrust.filtered" >/dev/null 2>&1 || true
+            fi
+        fi
+    fi
+
+    if [ "$legacy_secring" -eq 1 ]; then
+        : > "${gnupg_dir}/secring.gpg"
+        chmod 0600 -- "${gnupg_dir}/secring.gpg" 2>/dev/null || true
+    fi
+
+    # Final safety check before generating an ephemeral master key in ramfs
+    if ! is_privkeys_ramfs "$privkeys_dir"; then
+        rollback_keyring "$gnupg_dir" "$backup_dir"
+        return 1
+    fi
+
+    if ! pacman-key --gpgdir "$gnupg_dir" --init; then
+        rollback_keyring "$gnupg_dir" "$backup_dir"
+        return 1
+    fi
+
+    # Immediately remove ephemeral pacman master key revocation certificates from
+    # disk so they are never exposed to AppVMs sharing the template root volume.
+    local efpr
+    while IFS= read -r efpr; do
+        [ -n "$efpr" ] || continue
+        rm -f -- "${gnupg_dir}/openpgp-revocs.d/${efpr}.rev"
+    done < <("${gpg_cmd[@]}" --list-secret-keys --with-colons 2>/dev/null | \
+        awk -F: '$1 == "sec" { in_sec = 1 } $1 == "fpr" && in_sec { print $10; in_sec = 0 }')
+    scrub_ephemeral_revocs "$gnupg_dir"
+
+    local has_keyrings=0
+    local kr_check
+    for kr_check in "${KEYRING_IMPORT_DIR}"/*.gpg; do
+        if [ -f "$kr_check" ]; then
+            has_keyrings=1
+            break
+        fi
+    done
+
+    if [ "$has_keyrings" -eq 1 ]; then
+        if ! populate_keyrings "$gnupg_dir"; then
+            rollback_keyring "$gnupg_dir" "$backup_dir"
+            return 1
+        fi
+    fi
+
+    # Re-sign any non-revoked, non-disabled keys that were previously locally
+    # signed by the deleted key and are not yet trusted after --populate.
+    local -A revoked_map=()
+    local rfile rline
+    for rfile in "${KEYRING_IMPORT_DIR}"/*-revoked; do
+        [ -f "$rfile" ] || continue
+        while IFS= read -r rline; do
+            rline="${rline%%#*}"
+            rline="${rline//[[:space:]]/}"
+            [ -n "$rline" ] && revoked_map["${rline^^}"]=1
+        done < "$rfile"
+    done
+
+    local status_line cur_valid cur_flags
+    for lfpr in "${pre_lsigned_fprs[@]}"; do
+        [ -n "${revoked_map[${lfpr^^}]+x}" ] && continue
+        status_line="$("${gpg_cmd[@]}" --list-keys --with-colons "$lfpr" 2>/dev/null | awk -F: '$1 == "pub" { print $2 ":" $12; exit }' || true)"
+        [ -n "$status_line" ] || continue
+        cur_valid="${status_line%%:*}"
+        cur_flags="${status_line#*:}"
+        case "$cur_valid" in
+            r|e|f|u) continue ;;
+        esac
+        [[ "$cur_flags" == *D* ]] && continue
+        pacman-key --gpgdir "$gnupg_dir" --lsign-key "$lfpr" || \
+            echo "WARNING: failed to re-lsign key ${lfpr}; re-sign manually if needed" >&2
+    done
+
+    # Rotation succeeded: now scrub and immutably lock the underlying disk dir
+    if [ -n "$disk_privkeys_dir" ]; then
+        harden_disk_privkeys_dir "$disk_privkeys_dir" 1 "$gnupg_dir" "$extra_disk_files"
+    fi
+
+    # Verify compromised keys are completely gone and underlying disk is clean
+    for kfpr in "${leaked_fprs[@]}"; do
+        if "${gpg_cmd[@]}" --list-keys "$kfpr" >/dev/null 2>&1; then
+            rollback_keyring "$gnupg_dir" "$backup_dir"
+            return 1
+        fi
+        if "${gpg_cmd[@]}" --export-ownertrust 2>/dev/null | grep -Eiq "^${kfpr}:"; then
+            rollback_keyring "$gnupg_dir" "$backup_dir"
+            return 1
+        fi
+    done
+    if [ -n "$disk_privkeys_dir" ] && [ -d "$disk_privkeys_dir" ]; then
+        if [ -n "$(find "$disk_privkeys_dir" -mindepth 1 ! -name README 2>/dev/null || true)" ]; then
+            rollback_keyring "$gnupg_dir" "$backup_dir"
+            return 1
+        fi
+    fi
+
+    for f in pubring.gpg trustdb.gpg pubring.kbx; do
+        if [ -f "${gnupg_dir}/${f}" ]; then
+            chmod 0644 -- "${gnupg_dir}/${f}" 2>/dev/null || true
+        fi
+    done
+
+    # Destroy the ephemeral secret key from ramfs immediately if invoked outside
+    # a pacman transaction; otherwise defer to our PostTransaction hook so any
+    # keyring package upgraded in the same transaction can finish --populate.
+    if [ -f "$PACMAN_LOCK" ] && [ -f "$WIPE_HOOK" ] && [ -d /run ]; then
+        gpgconf --homedir "$gnupg_dir" --kill all 2>/dev/null || true
+        rm -f -- "${gnupg_dir}/pubring.gpg~" "${gnupg_dir}/trustdb.gpg~" "${gnupg_dir}/random_seed"
+        if [ ! -L "$WIPE_STAMP" ]; then
+            (umask 077; printf '%s\n' "$gnupg_dir" >> "$WIPE_STAMP")
+        fi
+    else
+        wipe_ramfs_secret_keys "$gnupg_dir"
+    fi
+
+    echo "Pacman keyring remediation complete for ${gnupg_dir}." >&2
+    return 0
+}
+
+main() {
+    if [ "$(id -u)" -ne 0 ]; then
+        echo "ERROR: $0 must be run as root" >&2
+        exit 1
+    fi
+
+    if [ "${1:-}" = "--wipe-ramfs" ]; then
+        run_wipe_ramfs_mode
+        return $?
+    fi
+
+    if [ ! -x /usr/bin/gpg ] || [ ! -x /usr/bin/pacman-key ]; then
+        ensure_fstab_ramfs "${DEFAULT_GNUPG_DIR}/private-keys-v1.d"
+        return 0
+    fi
+
+    local rc=0
+    remediate_gnupg_dir "$DEFAULT_GNUPG_DIR" 1 || rc=1
+
+    # Also check a custom GPGDir configured in /etc/pacman.conf if different.
+    local custom_gpgdir=""
+    if command -v pacman-conf >/dev/null 2>&1 && [ -r /etc/pacman.conf ]; then
+        custom_gpgdir="$(pacman-conf gpgdir 2>/dev/null || true)"
+        custom_gpgdir="${custom_gpgdir%/}"
+    fi
+    if [ -n "$custom_gpgdir" ] && [ "${custom_gpgdir:0:1}" = "/" ] && \
+       [ "$custom_gpgdir" != "$DEFAULT_GNUPG_DIR" ] && [ -d "$custom_gpgdir" ]; then
+        remediate_gnupg_dir "$custom_gpgdir" 0 || rc=1
+    fi
+
+    return "$rc"
+}
+
+main "$@"
