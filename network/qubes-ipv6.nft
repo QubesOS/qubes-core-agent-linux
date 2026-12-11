@@ -1,4 +1,7 @@
 #!/usr/sbin/nft -f
+# Remove the rules loaded while IPv6 was disabled (qubes-ipv6-disabled.nft)
+table ip6 qbs-filter {}
+delete table ip6 qbs-filter
 table ip6 qubes {
    chain postrouting {
       type nat hook postrouting priority srcnat; policy accept;
