@@ -577,6 +577,11 @@ ln -sf "$qubesfile" "$origfile"
 
 %post
 
+# remove obsolete files
+if [ -f /etc/yum.conf.d/qubes-proxy.conf ]; then
+	rm -f /etc/yum.conf.d/qubes-proxy.conf
+fi
+
 # disable some Upstart services
 for F in plymouth-shutdown prefdm splash-manager start-ttys tty ; do
     if [ -e /etc/init/$F.conf ]; then
@@ -616,12 +621,6 @@ fi
 # https://bugzilla.redhat.com/1559286
 if [ -d /var/lib/private ]; then
     chmod 700 /var/lib/private
-fi
-
-if test -f /etc/yum.conf && ! grep -q '/etc/yum\.conf\.d/qubes-proxy\.conf' /etc/yum.conf; then
-  echo >> /etc/yum.conf
-  echo '# Yum does not support inclusion of config dir...' >> /etc/yum.conf
-  echo 'include=file:///etc/yum.conf.d/qubes-proxy.conf' >> /etc/yum.conf
 fi
 
 if ! [ -r /etc/dconf/profile/user ]; then
@@ -995,8 +994,6 @@ rm -f %{name}-%{version}
 %config(noreplace) /etc/sudoers.d/umask
 %config(noreplace) /etc/sysctl.d/20_tcp_timestamps.conf
 %config(noreplace) /etc/qubes-suspend-module-blacklist
-%dir /etc/yum.conf.d
-%config(noreplace) /etc/yum.conf.d/qubes-proxy.conf
 %dir /etc/yum.repos.d
 %config(noreplace) /etc/yum.repos.d/qubes-r4.repo
 %if 0%{?fedora} >= 41
