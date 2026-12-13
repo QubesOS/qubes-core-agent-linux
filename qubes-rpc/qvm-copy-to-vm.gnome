@@ -65,15 +65,30 @@ progress_zenity() {
     done)
 }
 
+error_dialog() {
+    if [[ $0 == *.kde ]] && type kdialog >/dev/null; then
+        kdialog --error "$1"
+    elif type zenity >/dev/null; then
+        zenity --error --no-markup --text="$1"
+    fi
+}
 
-if size=$(/usr/lib/qubes/qubes-fs-tree-check \
-    --allow-symlinks --allow-directories --machine -- "$@"); then
+
+# With --machine, qubes-fs-tree-check prints only the total size, or only an
+# error message if it fails, so one capture covers both cases.
+if output=$(/usr/lib/qubes/qubes-fs-tree-check \
+    --allow-symlinks --allow-directories --machine -- "$@" 2>&1); then
     service=qubes.Filecopy
 else
     status=$?
-    if [[ "$status" -ne 2 ]]; then exit "$status"; fi
+    if [[ "$status" -ne 2 ]]; then
+        printf '%s\n' "$output" >&2
+        error_dialog "$output" || :
+        exit "$status"
+    fi
     service=qubes.Filecopy+allow-all-names
 fi
+size=$output
 
 if [[ ${0##*/} == qvm-move-to-vm.* ]]; then
     description="Moving files..."
