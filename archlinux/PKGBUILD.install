@@ -401,6 +401,33 @@ post_upgrade() {
 
     configure_systemd 1
 
+    # Templates built since January 2021 (qubes-builder-archlinux f077e5e)
+    # have the secret part of the pacman master key on the root volume, hidden
+    # below the ramfs on private-keys-v1.d. A bind mount shows it. Anyone can
+    # copy it from the public template package, so stop trusting that key.
+    local gnupg=/etc/pacman.d/gnupg disk key fpr
+    if [ "$(df --output=fstype "$gnupg/private-keys-v1.d" | tail -n 1)" = ramfs ]; then
+        disk=$(mktemp -d)
+        if mount --bind "$gnupg" "$disk"; then
+            for key in "$disk"/private-keys-v1.d/*.key; do
+                [ -e "$key" ] || continue
+                fpr=$(gpg --homedir "$gnupg" --no-permission-warning --batch --with-colons --with-keygrip --list-keys |
+                    grep -B 1 "^grp:.*:$(basename "$key" .key):" | grep ^fpr: | cut -d : -f 10)
+                [ -n "$fpr" ] || continue
+                # The keys of the installed keyrings are signed with that key.
+                # Sign them with a master key that exists only in the ramfs first.
+                if pacman-key --gpgdir "$gnupg" --init && pacman-key --gpgdir "$gnupg" --populate &&
+                        pacman-key --gpgdir "$gnupg" --delete "$fpr"; then
+                    rm -f "$key"
+                    echo "Removed pacman master key $fpr: its secret part was on the root volume."
+                else
+                    echo "Removing pacman master key $fpr failed: its secret part is on the root volume." >&2
+                fi
+            done
+            umount "$disk"
+        fi
+        rmdir "$disk"
+    fi
 
     update_finalize
 }
