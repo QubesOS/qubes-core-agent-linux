@@ -1,6 +1,7 @@
 import logging
 import operator
 import re
+import subprocess
 from io import BytesIO
 from unittest import TestCase
 from unittest.mock import patch, Mock
@@ -441,9 +442,61 @@ class TestFirewallWorker(TestCase):
 
         self.subprocess_patch = patch('subprocess.call')
         self.subprocess_mock = self.subprocess_patch.start()
+        # log_error() notifies the user with runuser + notify-send
+        self.check_output_patch = patch('subprocess.check_output')
+        self.check_output_mock = self.check_output_patch.start()
 
     def tearDown(self):
+        self.check_output_patch.stop()
         self.subprocess_patch.stop()
+
+    def assertNotifySent(self, user, uid, msg):
+        self.check_output_mock.assert_called_once_with(
+            ['runuser', '-u', user, '--', 'notify-send', '-t', '8000',
+                '--icon=network-error', msg],
+            env={'DISPLAY': ':0',
+                'PATH': '/usr/sbin:/usr/bin:/sbin:/bin',
+                'DBUS_SESSION_BUS_ADDRESS':
+                    'unix:path=/run/user/{}/bus'.format(uid)},
+            stderr=subprocess.STDOUT,
+        )
+
+    @patch('pwd.getpwnam')
+    def test_log_error(self, mock_getpwnam):
+        mock_getpwnam.return_value = Mock(pw_uid=1234)
+        with self.assertLogs('qubes.tests', 'ERROR') as logs:
+            self.obj.log_error('some error')
+        self.assertEqual(logs.output, ['ERROR:qubes.tests:some error'])
+        mock_getpwnam.assert_called_once_with('user')
+        self.assertNotifySent('user', 1234, 'some error')
+
+    @patch('pwd.getpwnam')
+    def test_log_error_default_user(self, mock_getpwnam):
+        self.obj.qdb.entries['/default-user'] = b'alice'
+        mock_getpwnam.return_value = Mock(pw_uid=1001)
+        with self.assertLogs('qubes.tests', 'ERROR'):
+            self.obj.log_error('some error')
+        mock_getpwnam.assert_called_once_with('alice')
+        self.assertNotifySent('alice', 1001, 'some error')
+
+    @patch('pwd.getpwnam')
+    def test_log_error_unknown_user(self, mock_getpwnam):
+        mock_getpwnam.side_effect = KeyError('user')
+        with self.assertLogs('qubes.tests', 'ERROR'):
+            self.obj.log_error('some error')
+        self.assertNotifySent('user', 1000, 'some error')
+
+    @patch('pwd.getpwnam')
+    def test_log_error_notify_failed(self, mock_getpwnam):
+        mock_getpwnam.return_value = Mock(pw_uid=1000)
+        self.check_output_mock.side_effect = \
+            subprocess.CalledProcessError(1, 'runuser')
+        with self.assertLogs('qubes.tests', 'ERROR') as logs:
+            self.obj.log_error('some error')
+        self.assertEqual(len(logs.output), 2)
+        self.assertEqual(logs.output[0], 'ERROR:qubes.tests:some error')
+        self.assertTrue(logs.output[1].startswith(
+            'ERROR:qubes.tests:Failed to notify the user about: some error ('))
 
     def test_read_rules(self):
         expected_rules1 = [
