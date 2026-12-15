@@ -132,10 +132,13 @@ EOF
 ### All modifications here will be lost.
 export PATH=/run/qubes/bin:\$PATH
 EOF
+        # packagekitd clears its environment by default.
         cat > /run/systemd/system/packagekit.service.d/30_qubes_proxy.conf <<EOF
 [Service]
 Environment=ALL_PROXY=$PROXY_ADDR
 Environment=NO_PROXY=127.0.0.1
+ExecStart=
+ExecStart=/usr/lib/packagekitd --keep-environment
 EOF
     else
         rm -f /run/qubes/bin/pacman
