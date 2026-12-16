@@ -1120,6 +1120,7 @@ rm -f %{name}-%{version}
 %dir %{python3_sitelib}/qubesagent
 %{python3_sitelib}/qubesagent/__init__.py*
 %{python3_sitelib}/qubesagent/firewall.py*
+%{python3_sitelib}/qubesagent/test_connect_udp.py*
 %{python3_sitelib}/qubesagent/test_firewall.py*
 %{python3_sitelib}/qubesagent/vmexec.py*
 %{python3_sitelib}/qubesagent/test_vmexec.py*

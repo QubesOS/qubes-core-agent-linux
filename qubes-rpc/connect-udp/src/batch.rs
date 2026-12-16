@@ -66,6 +66,15 @@ impl Inbox {
 
     /// Receives what has arrived, up to "count" datagrams, without waiting.
     /// Returns how many.
+    ///
+    /// ```
+    /// let udp = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    /// assert!(connect_udp::batch::Inbox::new(1).recv(&udp).is_err()); // nothing yet
+    /// ```
+    /// ```compile_fail,E0308
+    /// // The socket must be borrowed, so that it stays open: not a number.
+    /// let _ = connect_udp::batch::Inbox::new(1).recv(0);
+    /// ```
     pub fn recv(&mut self, socket: &impl Udp) -> io::Result<usize> {
         let mut iovecs: Vec<libc::iovec> = self.slots.chunks_exact_mut(SLOT)
             .map(|slot| libc::iovec { iov_base: slot.as_mut_ptr().cast(), iov_len: SLOT })
@@ -213,6 +222,15 @@ pub fn charge(to: SocketAddr, len: usize) -> u64 {
 
 /// Sends datagrams from "socket" to "to", without waiting. Returns how many
 /// were sent, from the first.
+///
+/// ```
+/// let udp = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+/// assert_eq!(connect_udp::batch::send(&udp, udp.local_addr().unwrap(), &[b"x"]).unwrap(), 1);
+/// ```
+/// ```compile_fail,E0308
+/// // The socket must be borrowed, so that it stays open: not a number.
+/// let _ = connect_udp::batch::send(0, "127.0.0.1:9".parse().unwrap(), &[]);
+/// ```
 pub fn send(socket: &impl Udp, to: SocketAddr, datagrams: &[&[u8]]) -> io::Result<usize> {
     match send_as(socket, to, datagrams, |len| segmented(to, len)) {
         Err(e) if !datagrams.is_empty() && segmented(to, datagrams[0].len())
@@ -284,4 +302,95 @@ fn send_as(socket: &impl Udp, to: SocketAddr, datagrams: &[&[u8]], segment: impl
         return Err(io::Error::last_os_error());
     }
     Ok(messages[..n as usize].iter().map(|&(_, count, _)| count).sum())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pairs() -> impl Iterator<Item = (UdpSocket, UdpSocket)> {
+        // Some build environments have no IPv6.
+        ["127.0.0.1:0", "[::1]:0"].into_iter().filter_map(|local| UdpSocket::bind(local).ok().zip(UdpSocket::bind(local).ok()))
+    }
+
+    #[test]
+    fn datagrams_go_and_come_in_batches() {
+        for (rx, tx) in pairs() {
+            let big = vec![7; 65507];
+            assert_eq!(send(&tx, rx.local_addr().unwrap(), &[b"", b"two", &big]).unwrap(), 3);
+            let mut inbox = Inbox::new(4);
+            assert_eq!(inbox.recv(&rx).unwrap(), 3);
+            let from = Some(tx.local_addr().unwrap());
+            assert_eq!(inbox.get(0), (&b""[..], from));
+            assert_eq!(inbox.get(1), (&b"two"[..], from));
+            assert_eq!(inbox.get(2), (&big[..], from));
+            assert_eq!(inbox.recv(&rx).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        }
+    }
+
+    /// Both ways where the kernel keeps the bounds of segments, else as
+    /// plain datagrams only.
+    fn ways() -> Vec<bool> {
+        if probe().unwrap_or_default() {
+            vec![true, false]
+        } else {
+            eprintln!("this kernel does not keep the bounds of segments");
+            vec![false]
+        }
+    }
+
+    #[test]
+    fn datagrams_keep_their_bounds_in_runs() {
+        // A full message of 46, one of 14, a lone one, two more, and seven
+        // whose message is longer than loopback's MTU with an IPv6 header.
+        let mut sent: Vec<Vec<u8>> = (0..60).map(|i| vec![i as u8; 1400]).collect();
+        sent.extend([vec![1; 3], vec![2; 1400], vec![3; 1400]]);
+        sent.extend((0..7).map(|i| vec![i as u8; 9358]));
+        let slices: Vec<&[u8]> = sent.iter().map(|d| &d[..]).collect();
+        for segmenting in ways() {
+            for (rx, tx) in pairs() {
+                socket2::SockRef::from(&rx).set_recv_buffer_size(1 << 20).unwrap();
+                let to = rx.local_addr().unwrap();
+                assert_eq!(send_as(&tx, to, &slices, |len| segmenting && fits(to, len)).unwrap(), sent.len());
+                let mut inbox = Inbox::new(sent.len() + 1);
+                assert_eq!(inbox.recv(&rx).unwrap(), sent.len());
+                for (i, datagram) in sent.iter().enumerate() {
+                    assert_eq!(inbox.get(i).0, &datagram[..], "datagram {i} to {to}, segmenting {segmenting}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn charges_cover_what_the_kernel_charges() {
+        let mut pacer = crate::Pacer::new();
+        if pacer.diag.is_none() {
+            eprintln!("no udp_diag: charges not checked");
+            return;
+        }
+        let mut buf = vec![0; 65536];
+        for segmenting in ways() {
+            for (rx, tx) in pairs() {
+                socket2::SockRef::from(&rx).set_recv_buffer_size(1 << 20).unwrap();
+                let (from, to) = (tx.local_addr().unwrap(), rx.local_addr().unwrap());
+                for size in [0, 1, 100, 1400, 4000, 8192, 16000, 16384, 30000, 65488, 65489, crate::MAX_PAYLOAD] {
+                    let segmented = segmenting && fits(to, size);
+                    // Alone, then two in one message where they can be.
+                    for count in [1, 2] {
+                        let datagrams = vec![vec![1; size]; count];
+                        let slices: Vec<&[u8]> = datagrams.iter().map(|d| &d[..]).collect();
+                        let before = pacer.receiver(from, to).unwrap().used;
+                        assert_eq!(send_as(&tx, to, &slices, |_| segmented).unwrap(), count);
+                        let used = pacer.receiver(from, to).unwrap().used - before;
+                        assert!(used <= count as u64 * cost(size, segmented),
+                                "{to}, {count} x {size} bytes, segmented {segmented}: {used} > {count} x {}",
+                                cost(size, segmented));
+                        for _ in 0..count {
+                            assert_eq!(rx.recv(&mut buf).unwrap(), size);
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

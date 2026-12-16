@@ -28,13 +28,16 @@ export CARGO_TARGET_DIR
 RUSTFLAGS += --remap-path-prefix=$(CURDIR)=.
 export RUSTFLAGS
 
-.PHONY: all clean install connect-udp
+.PHONY: all clean install connect-udp check-connect-udp
 
 all:	vm-file-editor vm-log qopen-in-vm qfile-agent qfile-unpacker tar2qfile qubes-fs-tree-check bin-qfile-unpacker \
 	connect-udp
 
 connect-udp:
 	$(CARGO) build $(CARGO_OFFLINE) --release --manifest-path connect-udp/Cargo.toml
+
+check-connect-udp:
+	$(CARGO) test $(CARGO_OFFLINE) --release --manifest-path connect-udp/Cargo.toml
 
 ifdef DEVEL_BUILD
 # Ensure that these programs can find their shared libraries,

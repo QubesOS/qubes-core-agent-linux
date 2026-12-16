@@ -533,3 +533,332 @@ fn u16_at(b: &[u8], at: usize) -> u16 {
 fn u32_at(b: &[u8], at: usize) -> u32 {
     u32::from_ne_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]])
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio_util::codec::Decoder;
+
+    #[test]
+    fn frames_round_trip() {
+        let mut stream = BytesMut::new();
+        put_frame(&mut stream, 70000, b"");
+        put_frame(&mut stream, 1, &[7; MAX_PAYLOAD]);
+        let mut codec = codec();
+        let (id, payload) = split_frame(codec.decode(&mut stream).unwrap().unwrap());
+        assert_eq!((id, &payload[..]), (70000, &b""[..]));
+        let (id, payload) = split_frame(codec.decode(&mut stream).unwrap().unwrap());
+        assert_eq!((id, payload.len()), (1, MAX_PAYLOAD));
+        assert!(codec.decode(&mut stream).unwrap().is_none());
+    }
+
+    #[test]
+    fn oversized_frames_are_invalid() {
+        let mut stream = BytesMut::new();
+        stream.put_u32(1);
+        stream.put_u16(MAX_PAYLOAD as u16 + 1);
+        assert!(codec().decode(&mut stream).is_err());
+    }
+
+    #[test]
+    fn frames_before_an_error_still_come() {
+        let mut stream = BytesMut::new();
+        put_frame(&mut stream, 1, b"a");
+        put_frame(&mut stream, 2, b"b");
+        stream.put_u32(3);
+        stream.put_u16(MAX_PAYLOAD as u16 + 1);
+        let mut frames = Frames::new(&stream[..]);
+        let mut taken = Vec::new();
+        tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(async {
+            assert!(frames.next_batch(&mut taken).await.unwrap());
+            assert_eq!(taken.iter().map(|(id, _)| *id).collect::<Vec<_>>(), [1, 2]);
+            assert!(frames.next_batch(&mut taken).await.is_err());
+        });
+    }
+
+    #[test]
+    fn the_kernel_reports_a_receivers_buffer() {
+        let mut pacer = Pacer::new();
+        // Without udp_diag the pacer is off, and there is nothing to test.
+        if pacer.diag.is_none() {
+            return;
+        }
+        let rx = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let tx = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let (from, to) = (tx.local_addr().unwrap(), rx.local_addr().unwrap());
+        let empty = pacer.receiver(from, to).unwrap();
+        assert_eq!((empty.used, empty.queued, empty.size), (0, 0, SockRef::from(&rx).recv_buffer_size().unwrap() as u64));
+        tx.send_to(&[1; 1000], to).unwrap();
+        tx.send_to(&[1; 1000], to).unwrap();
+        let two = pacer.receiver(from, to).unwrap();
+        assert!(two.queued > 2000 && two.queued <= two.used && two.cookie == empty.cookie);
+        // A read shows in the queue at once.
+        rx.recv(&mut [0; 2000]).unwrap();
+        assert!(pacer.receiver(from, to).unwrap().queued < two.queued);
+        drop(rx);
+        assert!(pacer.receiver(from, to).is_none());
+    }
+
+    #[test]
+    fn a_receiver_with_room_is_not_asked_before_every_run() {
+        let mut pacer = Pacer::new();
+        if pacer.diag.is_none() {
+            return;
+        }
+        let rx = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        SockRef::from(&rx).set_recv_buffer_size(256 * 1024).unwrap();
+        rx.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let to = rx.local_addr().unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let sends = 100;
+        let (asked, elapsed) = runtime.block_on(async {
+            let tx = tokio::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+            let from = tx.local_addr().unwrap();
+            let run = [(1, BytesMut::from(&b"x"[..]))];
+            let (before, started) = (pacer.seq, Instant::now());
+            for _ in 0..sends {
+                pacer.send(&tx, from, to, &run).await;
+            }
+            (u64::from(pacer.seq.wrapping_sub(before)), started.elapsed())
+        });
+        let mut buf = [0; 8];
+        for _ in 0..sends {
+            assert_eq!(rx.recv(&mut buf).unwrap(), 1);
+        }
+        // At most once per FRESH, however slow the machine.
+        let bound = (elapsed.as_micros() / FRESH.as_micros()) as u64 + 2;
+        assert!(asked <= bound, "asked {asked} times in {elapsed:?}");
+    }
+
+    #[test]
+    fn a_receiver_that_reads_again_soon_gets_more() {
+        let room_with = |pace| Room { free: 0, used: 0, queued: 0, asked: Instant::now(), stalled: None, shared: None, pace };
+        let (size, missing) = (212_992, 106_496);
+        // While a receiver reads nothing, the pauses grow, but no further
+        // than the time it would take to read half its buffer at its pace
+        // (about 1 ms at 100 MB/s), or BLIND_PAUSE while its pace is unknown.
+        for (pace, longest) in [(100e6, Duration::from_micros(1065)), (0.0, BLIND_PAUSE)] {
+            let (room, mut pause) = (room_with(pace), Duration::ZERO);
+            for _ in 0..30 {
+                pause = room.pause(size, missing, pause, false);
+                assert!(pause <= longest, "{pause:?} at {pace} B/s");
+            }
+        }
+        // Started over, the pauses are short again, as a receiver seen
+        // reading again may read its whole buffer in less than the pause
+        // reached.
+        assert_eq!(room_with(0.0).pause(size, missing, Duration::from_micros(400), true), FIRST_PAUSE);
+        assert_eq!(room_with(0.0).pause(size, missing, Duration::from_micros(400), false), Duration::from_micros(800));
+        // A slow one gets long pauses.
+        assert_eq!(room_with(100e3).pause(size, missing, Duration::ZERO, false), MAX_PAUSE);
+    }
+
+    #[test]
+    fn the_pace_is_measured_over_spans_of_2_ms_and_a_sixteenth_of_the_buffer() {
+        let ms = Duration::from_millis;
+        let size = 212_992;
+        let mut room = Room { free: 0, used: 0, queued: 0, asked: Instant::now(), stalled: None, shared: None, pace: 0.0 };
+        // Neither a few datagrams nor a burst read at once is a pace.
+        assert!(!room.learn(1_000, ms(4), size));
+        assert!(!room.learn(100_000, ms(1), size));
+        assert_eq!(room.pace, 0.0);
+        // 100 kB in 4 ms is.
+        assert!(room.learn(100_000, ms(4), size));
+        assert_eq!(room.pace.round(), 25e6);
+        // 20 kB in the next 20 ms, as when the receiver was not scheduled:
+        // the pace hardly falls.
+        assert!(room.learn(20_000, ms(20), size));
+        assert_eq!(room.pace.round(), 21.875e6);
+        // Of a large buffer, 64 KiB is enough.
+        let mut room = Room { free: 0, used: 0, queued: 0, asked: Instant::now(), stalled: None, shared: None, pace: 0.0 };
+        assert!(!room.learn(60_000, ms(300), 8 << 20));
+        assert!(room.learn(65_536, ms(300), 8 << 20));
+    }
+
+    /// What the kernel tells of a receiver with a buffer of 128 KiB: "used"
+    /// by the count that decides whether a datagram fits, "queued" still to
+    /// be read.
+    fn told(used: u64, queued: u64) -> Receiver {
+        Receiver { used, queued, size: 131_072, cookie: 1 }
+    }
+
+    /// What the pacer knows of a receiver after its first answer "r".
+    fn room_after(r: &Receiver, now: Instant, pace: f64) -> Room {
+        Room { free: 0, used: r.used, queued: r.queued, asked: now, stalled: None, shared: None, pace }
+    }
+
+    /// What the rest of the run takes, which must not be needed.
+    fn unneeded() -> u64 {
+        panic!("the rest of the run was summed without need")
+    }
+
+    #[test]
+    fn while_its_pace_is_unknown_a_reader_does_not_start_the_pauses_over_every_time() {
+        let (t, us) = (Instant::now(), Duration::from_micros);
+        let (need, first) = (3_000, told(130_000, 130_000));
+        let (mut room, mut wait) = (room_after(&first, t, 0.0), Wait::default());
+        assert_eq!(room.answer(&first, t, need, unneeded, &mut wait), Some(FIRST_PAUSE));
+        // It reads a datagram before every answer, but the kernel frees
+        // nothing before a quarter of the buffer is read: the pauses start
+        // over once, then double, up to BLIND_PAUSE.
+        let (mut now, mut queued, mut pauses) = (t, 130_000, Vec::new());
+        for _ in 0..7 {
+            now += wait.pause;
+            queued -= 1_000;
+            pauses.push(room.answer(&told(130_000, queued), now, need, unneeded, &mut wait).unwrap());
+        }
+        assert_eq!(pauses, [100, 200, 400, 800, 1600, 2000, 2000].map(us));
+    }
+
+    #[test]
+    fn once_its_pace_is_known_the_pauses_start_over_whenever_it_read() {
+        let (t, ms) = (Instant::now(), Duration::from_millis);
+        let (need, first) = (3_000, told(130_000, 130_000));
+        let (mut room, mut wait) = (room_after(&first, t, 10e6), Wait::default());
+        // The first answer of a wait needs room for this datagram only, so the
+        // rest of the run is not summed. It pauses about as long as it takes
+        // to read up to the kernel's next release.
+        let full = room.answer(&first, t, need, unneeded, &mut wait).unwrap();
+        // Nothing read: the pause doubles.
+        let none = room.answer(&told(130_000, 130_000), t + full, need, || need, &mut wait).unwrap();
+        assert!(none > full, "{none:?} {full:?}");
+        // Read: it starts over, from what is left to read, each time.
+        let read = room.answer(&told(130_000, 128_000), t + full + none, need, || need, &mut wait).unwrap();
+        assert!(read < full, "{read:?} {full:?}");
+        let again = room.answer(&told(130_000, 126_000), t + full + none + read, need, || need, &mut wait).unwrap();
+        assert!(again < read, "{again:?} {read:?}");
+        assert!(room.pace > 0.0);
+        // Once it has read enough, the wait is over, and the room found, less
+        // the datagram's, is taken.
+        assert_eq!(room.answer(&told(97_000, 95_000), t + ms(20), need, || need, &mut wait), None);
+        assert_eq!((room.free, room.stalled), (131_072 - 97_000 - need, None));
+        // Found with nothing left to read, it may have been idle: its pace
+        // is unknown again. An empty buffer takes even a datagram larger
+        // than it is.
+        assert_eq!(room.answer(&told(0, 0), t + ms(30), 140_000, unneeded, &mut Wait::default()), None);
+        assert_eq!(room.pace, 0.0);
+    }
+
+    #[test]
+    fn the_pace_is_measured_from_when_a_wait_first_sees_reading() {
+        let (t, ms) = (Instant::now(), Duration::from_millis);
+        let (need, first) = (3_000, told(130_000, 130_000));
+        let (mut room, mut wait) = (room_after(&first, t, 0.0), Wait::default());
+        assert!(room.answer(&first, t, need, || need, &mut wait).is_some());
+        // Stopped for 100 ms, then 10 kB in 4 ms: 2.5 MB/s, not 11 kB in
+        // 105 ms. The kernel frees nothing before a quarter of the buffer is
+        // read, so the buffer stays as full.
+        for (at, queued) in [(100, 130_000), (101, 129_000), (105, 119_000)] {
+            assert!(room.answer(&told(130_000, queued), t + ms(at), need, || need, &mut wait).is_some(), "{at}");
+        }
+        assert_eq!(room.pace.round(), 2.5e6);
+        // The next span starts at that answer: 20 kB in 4 ms.
+        assert!(room.answer(&told(130_000, 99_000), t + ms(109), need, || need, &mut wait).is_some());
+        assert_eq!(room.pace.round(), 5e6);
+    }
+
+    #[test]
+    fn what_another_sender_adds_is_not_counted_against_the_receiver() {
+        let (t, ms) = (Instant::now(), Duration::from_millis);
+        let (need, first) = (3_000, told(130_000, 130_000));
+        let (mut room, mut wait) = (room_after(&first, t, 0.0), Wait::default());
+        assert!(room.answer(&first, t, need, || need, &mut wait).is_some());
+        assert!(room.answer(&told(130_000, 129_000), t + ms(1), need, || need, &mut wait).is_some());
+        // Another sender adds 1,000 bytes while the receiver reads 2,000: the
+        // queue got shorter, but the buffer fuller. The span starts over there.
+        assert!(room.answer(&told(131_000, 128_000), t + ms(2), need, || need, &mut wait).is_some());
+        assert_eq!(room.shared, Some(t + ms(2)));
+        // 10 kB in the 4 ms since then.
+        assert!(room.answer(&told(131_000, 118_000), t + ms(6), need, || need, &mut wait).is_some());
+        assert_eq!(room.pace.round(), 2.5e6);
+    }
+
+    #[test]
+    fn another_sender_filling_the_buffer_is_remembered_for_a_while() {
+        let (t, ms) = (Instant::now(), Duration::from_millis);
+        let need = 3_000;
+        // What the pacer itself sent before the first answer of a wait is
+        // no other sender's; a fuller buffer after a pause is.
+        let first = told(130_000, 130_000);
+        let (mut room, mut wait) = (room_after(&told(100_000, 100_000), t, 10e6), Wait::default());
+        let pause = room.answer(&first, t, need, || 100_000, &mut wait).unwrap();
+        assert_eq!(room.shared, None);
+        assert!(room.answer(&told(131_000, 131_000), t + pause, need, || 100_000, &mut wait).is_some());
+        assert_eq!(room.shared, Some(t + pause));
+        // An answer "r" after the kernel freed what was read, in a wait for a
+        // long run, with another sender last seen "ago".
+        let at_release = |r: Receiver, ago: Option<Duration>| {
+            let now = t + SHARED + ms(10);
+            let mut room = Room { free: 0, used: 130_000, queued: 98_000, asked: now - ms(1),
+                                  stalled: Some(now - ms(1)), shared: ago.map(|ago| now - ago), pace: 10e6 };
+            room.answer(&r, now, need, || 100_000, &mut Wait { span: None, pause: ms(1) })
+        };
+        // Alone, it waits for room for half the buffer...
+        assert!(at_release(told(97_000, 97_000), None).is_some());
+        // ... but with another sender, half of it may never be free: what
+        // fits goes, for SHARED.
+        assert_eq!(at_release(told(97_000, 97_000), Some(ms(1))), None);
+        assert_eq!(at_release(told(97_000, 97_000), Some(SHARED - ms(1))), None);
+        assert!(at_release(told(97_000, 97_000), Some(SHARED)).is_some());
+        // Another sender shows in the queue too: longer after the release
+        // than before it.
+        assert_eq!(at_release(told(100_000, 100_000), None), None);
+        // A run longer than half the buffer needs room for half of it.
+        assert_eq!(at_release(told(62_000, 62_000), None), None);
+        // Alone, it pauses until the receiver will have read enough for half
+        // the buffer; with another sender, only until the kernel's next
+        // release.
+        let pause_after_reading = |shared: Option<Instant>| {
+            let now = t + ms(10);
+            let mut room = Room { free: 0, used: 130_000, queued: 120_000, asked: now - ms(1),
+                                  stalled: Some(now - ms(1)), shared, pace: 10e6 };
+            room.answer(&told(130_000, 118_000), now, need, || 100_000, &mut Wait { span: None, pause: ms(1) })
+                .unwrap()
+        };
+        let (alone, shared) = (pause_after_reading(None), pause_after_reading(Some(t + ms(9))));
+        assert!(alone > shared, "{alone:?} {shared:?}");
+    }
+
+    #[test]
+    fn a_pace_learned_long_ago_is_not_used_again() {
+        let (t, ms) = (Instant::now(), Duration::from_millis);
+        let first = told(130_000, 130_000);
+        // Its buffer is found full again after a silence of "gap". At the
+        // pace it had, reading up to the kernel's next release takes about
+        // 3 ms; with its pace unknown, the first pause is FIRST_PAUSE.
+        let pause_after = |gap: Duration| {
+            room_after(&first, t, 10e6).answer(&first, t + gap, 3_000, unneeded, &mut Wait::default()).unwrap()
+        };
+        assert!(pause_after(PATIENCE - ms(1)) > FIRST_PAUSE);
+        assert_eq!(pause_after(PATIENCE), FIRST_PAUSE);
+    }
+
+    #[test]
+    fn a_slow_reader_is_given_up_on_only_after_reading_nothing_for_patience() {
+        let (t, ms) = (Instant::now(), Duration::from_millis);
+        let (need, first) = (3_000, told(130_000, 130_000));
+        let (mut room, mut wait) = (room_after(&first, t, 0.0), Wait::default());
+        assert!(room.answer(&first, t, need, unneeded, &mut wait).is_some());
+        // One datagram every 100 ms, which the kernel does not free before a
+        // quarter of the buffer is read, so the buffer stays as full.
+        let mut queued = 130_000;
+        for i in 1..=5 {
+            queued -= 1_400;
+            let r = told(130_000, queued);
+            assert!(room.answer(&r, t + ms(100 * i), need, unneeded, &mut wait).is_some(), "read {i}");
+        }
+        // Then nothing more.
+        let r = told(130_000, queued);
+        assert!(room.answer(&r, t + ms(500) + PATIENCE - ms(1), need, unneeded, &mut wait).is_some());
+        assert_eq!(room.answer(&r, t + ms(500) + PATIENCE, need, unneeded, &mut wait), None);
+    }
+
+    #[test]
+    fn ports_are_plain_decimal() {
+        assert_eq!(parse_port("53").unwrap(), 53);
+        assert_eq!(parse_port("65535").unwrap(), 65535);
+        for bad in ["", "0", "053", "+53", "65536", "5x"] {
+            assert!(parse_port(bad).is_err(), "{bad}");
+        }
+    }
+}

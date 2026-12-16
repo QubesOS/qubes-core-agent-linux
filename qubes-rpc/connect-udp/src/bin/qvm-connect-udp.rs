@@ -336,3 +336,107 @@ async fn main() -> ExitCode {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn addr(port: u16) -> SocketAddr {
+        SocketAddr::from(([127, 0, 0, 1], port))
+    }
+
+    #[test]
+    fn a_new_sender_takes_the_place_of_one_quiet_for_a_second() {
+        let t = Instant::now();
+        let mut s = Senders::new(2);
+        assert_eq!(s.admit(addr(1), t), Some((1, None)));
+        assert_eq!(s.admit(addr(2), t + Duration::from_millis(500)), Some((2, None)));
+        assert_eq!(s.admit(addr(1), t + Duration::from_millis(600)), Some((1, None)));
+        // Both were heard from within the last second.
+        assert_eq!(s.admit(addr(3), t + Duration::from_millis(1400)), None);
+        assert_eq!(s.admit(addr(4), t + Duration::from_millis(1499)), None);
+        // Sender 2 has been quiet for a second: sender 3 takes its place with a new id.
+        assert_eq!(s.admit(addr(3), t + Duration::from_millis(1500)), Some((3, Some(2))));
+        assert_eq!(s.reply_to(2, t + Duration::from_millis(1500)), None);
+        assert_eq!(s.reply_to(3, t + Duration::from_millis(1500)), Some(addr(3)));
+    }
+
+    #[test]
+    fn replies_keep_a_sender_and_idle_senders_expire() {
+        let t = Instant::now();
+        let mut s = Senders::new(256);
+        s.admit(addr(1), t);
+        s.admit(addr(2), t);
+        assert_eq!(s.reply_to(1, t + Duration::from_secs(30)), Some(addr(1)));
+        assert_eq!(s.expire(t + Duration::from_secs(60)), vec![2]);
+        assert_eq!(s.expire(t + Duration::from_secs(90)), vec![1]);
+        assert_eq!(s.due, None);
+        // Back after it expired: a new id.
+        assert_eq!(s.admit(addr(2), t + Duration::from_secs(91)), Some((3, None)));
+    }
+
+    #[test]
+    fn the_expiry_timer_runs_only_while_there_are_senders() {
+        let t = Instant::now();
+        let mut s = Senders::new(256);
+        assert_eq!(s.due, None);
+        s.admit(addr(1), t);
+        s.admit(addr(2), t + Duration::from_secs(10));
+        assert_eq!(s.due, Some(t + IDLE));
+        s.reply_to(1, t + Duration::from_secs(30));
+        // Early is harmless: nothing expires, and the timer moves on.
+        assert_eq!(s.expire(t + IDLE), vec![]);
+        assert_eq!(s.due, Some(t + Duration::from_secs(10) + IDLE));
+        assert_eq!(s.expire(t + Duration::from_secs(10) + IDLE), vec![2]);
+        assert_eq!(s.due, Some(t + Duration::from_secs(30) + IDLE));
+        assert_eq!(s.expire(t + Duration::from_secs(30) + IDLE), vec![1]);
+        assert_eq!(s.due, None);
+    }
+
+    #[test]
+    fn ids_skip_0_and_ids_in_use() {
+        let t = Instant::now();
+        let mut s = Senders::new(256);
+        s.admit(addr(1), t);
+        s.last_id = u32::MAX;
+        assert_eq!(s.admit(addr(2), t), Some((2, None)));
+    }
+
+    #[test]
+    fn options() {
+        let parse = |a: &[&str]| parse_args(a.iter().map(|s| s.to_string()));
+        let args = parse(&["1053:vm:53"]).unwrap();
+        assert_eq!((args.bind, args.max_senders, args.target.as_str()), ("127.0.0.1".parse().unwrap(), 256, "1053:vm:53"));
+        let args = parse(&["--bind", "::", "--max-senders", "4096", "1053:vm:53"]).unwrap();
+        assert_eq!((args.bind, args.max_senders), ("::".parse().unwrap(), 4096));
+        for bad in [&[][..], &["--bind", "localhost", "1053:vm:53"], &["--max-senders", "0", "1053:vm:53"],
+                    &["--max-senders", "4097", "1053:vm:53"], &["--max-senders"], &["-x", "1053:vm:53"],
+                    &["1053:vm:53", "1054:vm:54"]] {
+            assert!(parse(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn large_rings_only_where_the_gntalloc_limit_was_raised() {
+        let large = Some("--buffer-size=1048576");
+        assert_eq!(ring_option(None), None);
+        assert_eq!(ring_option(Some("1024\n")), None);
+        assert_eq!(ring_option(Some("-1\n")), None);
+        assert_eq!(ring_option(Some("")), None);
+        assert_eq!(ring_option(Some("16383")), None);
+        assert_eq!(ring_option(Some("16384\n")), large);
+        assert_eq!(ring_option(Some("1073741824\n")), large);
+        assert_eq!(ring_option(Some("many")), None);
+    }
+
+    #[test]
+    fn targets() {
+        assert_eq!(parse_target("1053:resolver:53").unwrap(), (1053, "resolver", 53));
+        assert_eq!(parse_target(":resolver:53").unwrap(), (53, "resolver", 53));
+        assert_eq!(parse_target("::53").unwrap(), (53, "", 53));
+        assert_eq!(parse_target("53:@dispvm:dvm:53").unwrap(), (53, "@dispvm:dvm", 53));
+        for bad in ["53", "resolver:53", "1053:resolver:", "0:resolver:53", "1053:resolver:65536"] {
+            assert!(parse_target(bad).is_err(), "{bad}");
+        }
+    }
+}
