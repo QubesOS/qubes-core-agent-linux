@@ -4,6 +4,30 @@
 # shellcheck source=init/functions
 . /usr/lib/qubes/init/functions
 
+# Put interfaces that NetworkManager shares (a hotspot) in group 3, whose
+# traffic qubes-ipv4.nft and qubes-ipv6.nft forward. Read the method from the
+# applied connection: "nmcli device modify" changes it without the profile.
+if [ "$2" = "up" ] || [ "$2" = "reapply" ] || [ "$2" = "down" ]; then
+    group=$(cat "/sys/class/net/$1/netdev_group" 2>/dev/null)
+    if [ "$2" != "down" ] && python3 -c '
+import sys, dbus
+bus = dbus.SystemBus()
+nm = bus.get_object("org.freedesktop.NetworkManager",
+                    "/org/freedesktop/NetworkManager")
+path = nm.GetDeviceByIpIface(
+    sys.argv[1], dbus_interface="org.freedesktop.NetworkManager")
+settings, _ = bus.get_object("org.freedesktop.NetworkManager", path) \
+    .GetAppliedConnection(
+        0, dbus_interface="org.freedesktop.NetworkManager.Device")
+sys.exit(not any(settings.get(family, {}).get("method") == "shared"
+                 for family in ("ipv4", "ipv6")))
+' "$1"; then
+        [ "$group" = 0 ] && ip link set dev "$1" group 3
+    elif [ "$group" = 3 ]; then
+        ip link set dev "$1" group 0
+    fi
+fi
+
 if [ "$2" = "up" ] || [ "$2" = "vpn-up" ] || [ "$2" = "vpn-down" ] || [ "$2" = "dhcp4-change" ]; then
     /usr/lib/qubes/qubes-setup-dnat-to-ns
 
