@@ -546,7 +546,7 @@ class NftablesWorker(FirewallWorker):
                 elif family == 6:
                     proto = 'icmpv6' if rule['proto'] == 'icmp' \
                         else rule['proto']
-                    nft_rule += ' ip6 nexthdr {}'.format(proto)
+                    nft_rule += ' meta l4proto {}'.format(proto)
 
             if 'dst4' in rule:
                 nft_rule += ' ip daddr {}'.format(rule['dst4'])
