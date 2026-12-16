@@ -18,6 +18,8 @@ See the [Qubes OS documentation](https://www.qubes-os.org/doc/) for more.
   They cover file copy, open in VM, start apps, run commands, backup and restore, clock sync, suspend, app menus and more.
   It also has the tools that call such services from inside the qube, like `qvm-copy`, `qvm-move`, `qvm-open-in-vm`, `qvm-open-in-dvm` and `qvm-run-vm`.
   The C helpers that send and receive copied files are here too.
+  `qvm-connect-udp` forwards a local UDP port to a loopback service in another qube using `qubes.ConnectUDP`; both are in Rust, in `qubes-rpc/connect-udp/`.
+  See the [manual](doc/vm-tools/qvm-connect-udp.rst) for a per-port policy example.
   Most of it is in the main package.
   - `qubes-rpc/nautilus/`, `caja/`, `thunar/`, `pcmanfm-qt/`, `kde/`: file manager menu entries to copy or move files to another qube, or open them in a disposable.
     Nautilus, Caja and Thunar each have their own package.
@@ -61,7 +63,7 @@ See the [Qubes OS documentation](https://www.qubes-os.org/doc/) for more.
   a udev rule that brings hot-plugged memory online,
   and the Qubes master signing key.
 - `selinux/`: SELinux policy for the agent tools (`qubes-core-agent-selinux`, RPM only).
-- `doc/`: man pages for `qvm-copy`, `qvm-move`, `qvm-open-in-vm`, `qvm-open-in-dvm` and `qvm-run-vm`.
+- `doc/`: man pages for `qvm-copy`, `qvm-move`, `qvm-open-in-vm`, `qvm-open-in-dvm`, `qvm-run-vm` and `qvm-connect-udp`.
 
 Build and test files:
 
