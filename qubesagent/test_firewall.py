@@ -530,8 +530,8 @@ class TestFirewallWorker(TestCase):
         mock_subprocess().__enter__().stdout = BytesIO(conntrack_stdout)
         ret = self.obj.conntrack_get_connections(4, "10.138.38.13")
         self.assertEqual(ret, {
-            ('udp', '10.139.1.1', '53'),
-            ('tcp', '1.1.1.1', '443')
+            ('udp', '10.139.1.1', '53', None),
+            ('tcp', '1.1.1.1', '443', None)
         })
 
     def test_is_blocked(self):
@@ -554,25 +554,25 @@ class TestFirewallWorker(TestCase):
             {'action': 'accept'},
         ]
 
-        self.assertTrue(self.obj.is_blocked({}, ("tcp", "1.1.1.1", "123"), dns))
+        self.assertTrue(self.obj.is_blocked({}, ("tcp", "1.1.1.1", "123", None), dns))
 
-        self.assertFalse(self.obj.is_blocked(rules, ("tcp", "10.0.0.1", "443"), dns))
-        self.assertFalse(self.obj.is_blocked(rules, ("udp", "10.0.0.1", "80"), dns))
-        self.assertTrue(self.obj.is_blocked(rules, ("tcp", "10.0.0.1", "80"), dns))
-        self.assertTrue(self.obj.is_blocked(rules, ("tcp", "10.0.0.1", "91"), dns))
-        self.assertTrue(self.obj.is_blocked(rules, ("tcp", "1.2.3.4", "123"), dns))
-        self.assertTrue(self.obj.is_blocked(rules, ("tcp", "4.3.2.1", "123"), dns))
-        self.assertTrue(self.obj.is_blocked(rules, ("tcp", "2003::2", "123"), dns))
-        self.assertTrue(self.obj.is_blocked(rules, ("tcp", "3.3.3.3", "123"), dns))
-        self.assertTrue(self.obj.is_blocked(rules, ("tcp", "4.4.4.8", "123"), dns))
-        self.assertTrue(self.obj.is_blocked(rules, ("tcp", "2002::3", "123"), dns))
-        self.assertTrue(self.obj.is_blocked(rules, ("tcp", "2003::5", "123"), dns))
+        self.assertFalse(self.obj.is_blocked(rules, ("tcp", "10.0.0.1", "443", None), dns))
+        self.assertFalse(self.obj.is_blocked(rules, ("udp", "10.0.0.1", "80", None), dns))
+        self.assertTrue(self.obj.is_blocked(rules, ("tcp", "10.0.0.1", "80", None), dns))
+        self.assertTrue(self.obj.is_blocked(rules, ("tcp", "10.0.0.1", "91", None), dns))
+        self.assertTrue(self.obj.is_blocked(rules, ("tcp", "1.2.3.4", "123", None), dns))
+        self.assertTrue(self.obj.is_blocked(rules, ("tcp", "4.3.2.1", "123", None), dns))
+        self.assertTrue(self.obj.is_blocked(rules, ("tcp", "2003::2", "123", None), dns))
+        self.assertTrue(self.obj.is_blocked(rules, ("tcp", "3.3.3.3", "123", None), dns))
+        self.assertTrue(self.obj.is_blocked(rules, ("tcp", "4.4.4.8", "123", None), dns))
+        self.assertTrue(self.obj.is_blocked(rules, ("tcp", "2002::3", "123", None), dns))
+        self.assertTrue(self.obj.is_blocked(rules, ("tcp", "2003::5", "123", None), dns))
 
         for server in dns_servers_ipv4:
-            self.assertTrue(self.obj.is_blocked(rules, ("udp", server, "53"), dns))
+            self.assertTrue(self.obj.is_blocked(rules, ("udp", server, "53", None), dns))
 
         for server in dns_servers_ipv6:
-            self.assertTrue(self.obj.is_blocked(rules, ("udp", server, "53"), dns))
+            self.assertTrue(self.obj.is_blocked(rules, ("udp", server, "53", None), dns))
 
     def test_main_blocks_signals_during_qdb_operations(self):
         #Test that signals are blocked during qdb operations and only unblocked during read_watch().

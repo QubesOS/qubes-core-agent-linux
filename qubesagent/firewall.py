@@ -198,8 +198,13 @@ class FirewallWorker(object):
         return set(t.split('/')[2] for t in self.qdb.list('/qubes-firewall/'))
 
     def conntrack_drop(self, src, con):
-        subprocess.run(['conntrack', '-D', '--src', src, '--dst', con[1],
-                        '--proto', con[0], '--dport', con[2]],
+        proto, dst, dport, icmptype = con
+        cmd = ['conntrack', '-D', '--src', src, '--dst', dst, '--proto', proto]
+        if dport is not None:
+            cmd += ['--dport', dport]
+        if icmptype is not None:
+            cmd += ['--{}-type'.format(proto), icmptype]
+        subprocess.run(cmd,
                        stdout=subprocess.DEVNULL,
                        stderr=subprocess.DEVNULL)
 
@@ -218,24 +223,26 @@ class FirewallWorker(object):
                 line_split = line.decode().split(' ')
 
                 proto = line_split[0]
-                dst = None
-                dport = None
+                # fields of the original direction, up to the reply's src=
+                orig = {}
                 for i in line_split:
-                    if i.startswith('dst='):
-                        dst = i[len('dst='):]
-                    elif i.startswith('dport='):
-                        dport = i[len('dport='):]
+                    key, sep, value = i.partition('=')
+                    if not sep:
+                        continue
+                    if key in orig:
                         break
+                    orig[key] = value
 
-                if not dst or not dport:
+                if 'dst' not in orig or 'dport' not in orig:
                     continue
 
-                connections.add((proto, dst, dport))
+                connections.add((proto, orig['dst'], orig['dport'],
+                                 orig.get('type')))
 
         return connections
 
     def is_blocked(self, rules, con, dns):
-        con_proto, con_dst, con_dport = con
+        con_proto, con_dst, con_dport, con_icmptype = con
 
         family = 6 if self.is_ip6(con_dst) else 4
         dns_servers = list(self.dns_addresses(family))
@@ -254,6 +261,9 @@ class FirewallWorker(object):
                 else:
                     if con_dport != rule['dstports']:
                         continue
+
+            if rule.get('icmptype') and rule['icmptype'] != con_icmptype:
+                continue
 
             if family == 4 and rule.get('dst6') or \
                family == 6 and rule.get('dst4'):
