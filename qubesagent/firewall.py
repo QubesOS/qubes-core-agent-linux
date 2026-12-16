@@ -220,9 +220,12 @@ class FirewallWorker(object):
                 if not line:
                     break
 
-                line_split = line.decode().split(' ')
+                line_split = line.decode().split()
 
                 proto = line_split[0]
+                # conntrack -D takes the number of an 'unknown' protocol
+                if proto == 'unknown':
+                    proto = line_split[1]
                 # fields of the original direction, up to the reply's src=
                 orig = {}
                 for i in line_split:
@@ -233,16 +236,19 @@ class FirewallWorker(object):
                         break
                     orig[key] = value
 
-                if 'dst' not in orig or 'dport' not in orig:
+                if 'dst' not in orig:
                     continue
 
-                connections.add((proto, orig['dst'], orig['dport'],
+                connections.add((proto, orig['dst'], orig.get('dport'),
                                  orig.get('type')))
 
         return connections
 
     def is_blocked(self, rules, con, dns):
         con_proto, con_dst, con_dport, con_icmptype = con
+        # rules call ICMPv6 'icmp' too, see prepare_rules()
+        if con_proto == 'icmpv6':
+            con_proto = 'icmp'
 
         family = 6 if self.is_ip6(con_dst) else 4
         dns_servers = list(self.dns_addresses(family))
@@ -253,10 +259,12 @@ class FirewallWorker(object):
                 continue
 
             if rule.get('dstports'):
+                if con_dport is None:
+                    continue
                 if '-' in rule['dstports']:
                     rule_port_range = rule['dstports'].split('-')
-                    if not (rule_port_range[0] <= con_dport and \
-                            con_dport <= rule_port_range[1]):
+                    if not (int(rule_port_range[0]) <= int(con_dport) <=
+                            int(rule_port_range[1])):
                         continue
                 else:
                     if con_dport != rule['dstports']:
@@ -278,7 +286,7 @@ class FirewallWorker(object):
                     continue
 
             if rule.get('specialtarget') == 'dns':
-                if int(con_dport) != 53 or not con_dst in dns_servers:
+                if con_dport != '53' or not con_dst in dns_servers:
                     continue
 
             return rule['action'] == 'drop'
