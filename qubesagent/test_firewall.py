@@ -415,6 +415,82 @@ class TestNftablesWorker(TestCase, WorkerCommon):
             'flush chain ip qubes-firewall postrouting\n'
         ])
 
+    @patch('subprocess.run')
+    @patch('subprocess.Popen')
+    def test_011_apply_rules_drop_port_range(self, mock_popen, mock_run):
+        mock_popen().__enter__().stdout = BytesIO(
+            b'tcp      6 431999 ESTABLISHED src=10.137.0.1 dst=1.1.1.1 '
+                b'sport=40001 dport=18080 src=1.1.1.1 dst=10.137.0.1 '
+                b'sport=18080 dport=40001 [ASSURED] mark=0 use=1\n'
+            b'tcp      6 431999 ESTABLISHED src=10.137.0.1 dst=1.1.1.1 '
+                b'sport=40002 dport=443 src=1.1.1.1 dst=10.137.0.1 '
+                b'sport=443 dport=40002 [ASSURED] mark=0 use=1\n'
+            b'tcp      6 431999 ESTABLISHED src=10.137.0.1 dst=1.1.1.1 '
+                b'sport=40003 dport=30000 src=1.1.1.1 dst=10.137.0.1 '
+                b'sport=30000 dport=40003 [ASSURED] mark=0 use=1\n'
+            b'tcp      6 431999 ESTABLISHED src=10.137.0.1 dst=1.1.1.1 '
+                b'sport=40004 dport=3000 src=1.1.1.1 dst=10.137.0.1 '
+                b'sport=3000 dport=40004 [ASSURED] mark=0 use=1\n'
+        )
+        self.obj.apply_rules('10.137.0.1', [
+            {'proto': 'tcp', 'dstports': '2000-20000', 'action': 'drop'},
+            {'proto': 'tcp', 'dstports': '1024-65535', 'action': 'accept'},
+            {'action': 'drop'},
+        ])
+        self.assertCountEqual([c.args[0] for c in mock_run.call_args_list], [
+            ['conntrack', '-D', '--src', '10.137.0.1', '--dst', '1.1.1.1',
+             '--proto', 'tcp', '--dport', '18080'],
+            ['conntrack', '-D', '--src', '10.137.0.1', '--dst', '1.1.1.1',
+             '--proto', 'tcp', '--dport', '3000'],
+            ['conntrack', '-D', '--src', '10.137.0.1', '--dst', '1.1.1.1',
+             '--proto', 'tcp', '--dport', '443'],
+        ])
+
+    @patch('subprocess.run')
+    @patch('subprocess.Popen')
+    def test_012_apply_rules_drop_portless(self, mock_popen, mock_run):
+        mock_popen().__enter__().stdout = BytesIO(
+            b'icmp     1 29 src=10.137.0.1 dst=1.1.1.1 type=8 code=0 id=1 '
+                b'src=1.1.1.1 dst=10.137.0.1 type=0 code=0 id=1 mark=0 use=1\n'
+            b'icmp     1 29 src=10.137.0.1 dst=1.1.1.1 type=13 code=0 id=2 '
+                b'src=1.1.1.1 dst=10.137.0.1 type=14 code=0 id=2 mark=0 use=1\n'
+            b'gre      47 29 src=10.137.0.1 dst=3.3.3.3 srckey=0x0 dstkey=0x0 '
+                b'src=3.3.3.3 dst=10.137.0.1 srckey=0x0 dstkey=0x0 mark=0 use=1\n'
+            b'unknown  50 599 src=10.137.0.1 dst=4.4.4.4 [UNREPLIED] '
+                b'src=4.4.4.4 dst=10.137.0.1 mark=0 use=1\n'
+        )
+        self.obj.apply_rules('10.137.0.1', [
+            {'dstports': '1-65535', 'action': 'accept'},
+            {'specialtarget': 'dns', 'action': 'accept'},
+            {'proto': 'icmp', 'icmptype': '8', 'action': 'accept'},
+            {'dst4': '3.3.3.3/32', 'action': 'accept'},
+            {'action': 'drop'},
+        ])
+        self.assertCountEqual([c.args[0] for c in mock_run.call_args_list], [
+            ['conntrack', '-D', '--src', '10.137.0.1', '--dst', '1.1.1.1',
+             '--proto', 'icmp', '--icmp-type', '13'],
+            ['conntrack', '-D', '--src', '10.137.0.1', '--dst', '4.4.4.4',
+             '--proto', '50'],
+        ])
+
+    @patch('subprocess.run')
+    @patch('subprocess.Popen')
+    def test_013_apply_rules_drop_icmpv6(self, mock_popen, mock_run):
+        mock_popen().__enter__().stdout = BytesIO(
+            b'icmpv6   58 29 src=2000::a dst=2001::1 type=128 code=0 id=1 '
+                b'src=2001::1 dst=2000::a type=129 code=0 id=1 mark=0 use=1\n'
+            b'icmpv6   58 29 src=2000::a dst=2001::1 type=139 code=0 id=2 '
+                b'src=2001::1 dst=2000::a type=140 code=0 id=2 mark=0 use=1\n'
+        )
+        self.obj.apply_rules('2000::a', [
+            {'proto': 'icmp', 'icmptype': '128', 'action': 'drop'},
+            {'action': 'accept'},
+        ])
+        self.assertEqual([c.args[0] for c in mock_run.call_args_list], [
+            ['conntrack', '-D', '--src', '2000::a', '--dst', '2001::1',
+             '--proto', 'icmpv6', '--icmpv6-type', '128'],
+        ])
+
 class TestFirewallWorker(TestCase):
     def setUp(self):
         self.obj = FirewallWorker()
