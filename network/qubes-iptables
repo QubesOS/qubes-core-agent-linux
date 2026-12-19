@@ -35,7 +35,7 @@ start () {
         ipv6_enabled=true
     fi
     # if IPv6 is disabled, load alternative rules file
-    if [ "$ipt" = "ip6tables" ] && [ -z "$ipv6_enabled" ]; then
+    if [ "$ipt" = "ipv6" ] && [ -z "$ipv6_enabled" ]; then
         IPTABLES_DATA=$IPTABLES_DATA_DIR/qubes-${ipt}-disabled.nft
     fi
     # Do not start if there is no config file.
