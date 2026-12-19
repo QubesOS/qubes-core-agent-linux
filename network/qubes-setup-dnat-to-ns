@@ -148,7 +148,17 @@ def install_firewall_rules(dns):
                          "qubes-firewall.service"
         ])
 
-    os.execvp("nft", ("nft", "--", "\n".join(preamble + rules)))
+    subprocess.check_call(["nft", "--", "\n".join(preamble + rules)])
+
+    # NAT rules apply only to new connections: existing conntrack entries
+    # keep the old DNS server. Delete them. conntrack exits with 1 if it
+    # finds none, and always prints a status line to stderr.
+    for vm_nameserver in qubesdb_dns:
+        for proto in ("udp", "tcp"):
+            subprocess.call(["conntrack", "-D", "--dst", str(vm_nameserver),
+                             "--proto", proto, "--dport", "53"],
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL)
 
 if __name__ == '__main__':
     install_firewall_rules(get_dns_resolved())
