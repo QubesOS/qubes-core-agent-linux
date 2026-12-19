@@ -1110,7 +1110,6 @@ rm -f %{name}-%{version}
 
 %dir /usr/share/qubes/mime-override
 /usr/share/qubes/mime-override/globs
-/usr/share/qubes/qubes-master-key.asc
 %dir /mnt/removable
 %dir /rw
 
