@@ -57,6 +57,9 @@ package_qubes-vm-core() {
     provides=(qubes-core-agent=@VERSION@)
     conflicts=('pulseaudio-qubes<4.2.0')
     release=${BASH_REMATCH[1]}.${BASH_REMATCH[2]}
+    local python_ver python_next
+    python_ver=$(python -c 'import sys; print("%d.%d" % sys.version_info[:2])')
+    python_next=$(python -c 'import sys; print("%d.%d" % (sys.version_info[0], sys.version_info[1] + 1))')
     depends=(
         dconf
         device-mapper
@@ -73,8 +76,10 @@ package_qubes-vm-core() {
         pacman-contrib
         parted
         procps-ng
-        # Block updating if there is a major python update as the python API will be in the wrong PYTHONPATH
-        'python<3.15'
+        # Python modules are installed into a version-specific directory, so
+        # block updating to another python minor version until rebuilt
+        "python>=${python_ver}"
+        "python<${python_next}"
         python-dbus
         python-gobject
         python-xdg
