@@ -193,6 +193,23 @@ Requires(post): dosfstools
 Requires(pre): shadow
 Requires(pre): qubes-db
 BuildRequires: gcc
+# qvm-connect-udp and qubes.ConnectUDP
+BuildRequires: cargo
+BuildRequires: rust >= 1.63
+BuildRequires: rust-bytes-devel
+BuildRequires: rust-futures-util-devel
+BuildRequires: rust-libc-devel
+BuildRequires: rust-socket2-devel
+BuildRequires: rust-tokio-devel
+BuildRequires: rust-tokio+io-util-devel
+BuildRequires: rust-tokio+macros-devel
+BuildRequires: rust-tokio+net-devel
+BuildRequires: rust-tokio+process-devel
+BuildRequires: rust-tokio+rt-devel
+BuildRequires: rust-tokio+sync-devel
+BuildRequires: rust-tokio+time-devel
+BuildRequires: rust-tokio-util-devel
+BuildRequires: rust-tokio-util+codec-devel
 BuildRequires: desktop-file-utils
 BuildRequires: pandoc
 BuildRequires: xen-devel
@@ -924,6 +941,7 @@ rm -f %{name}-%{version}
 %config(noreplace) /etc/qubes-rpc/qubes.OpenURL
 %config(noreplace) /etc/qubes-rpc/qubes.GetAppmenus
 %config(noreplace) /etc/qubes-rpc/qubes.ConnectTCP
+%config(noreplace) /etc/qubes-rpc/qubes.ConnectUDP
 %config(noreplace) /etc/qubes-rpc/qubes.VMShell
 %config(noreplace) /etc/qubes-rpc/qubes.VMExec
 %config(noreplace) /etc/qubes-rpc/qubes.VMExecGUI
@@ -1035,8 +1053,10 @@ rm -f %{name}-%{version}
 %_bindir/qubes-open
 %_bindir/qubes-session-autostart
 %_bindir/qvm-connect-tcp
+%_bindir/qvm-connect-udp
 %_bindir/qubes-vmexec
 %dir /usr/lib/qubes
+/usr/lib/qubes/connect-udp-service
 /usr/lib/qubes/prepare-suspend
 /usr/lib/qubes/qfile-agent
 %attr(4755,root,root) /usr/lib/qubes/qfile-unpacker
@@ -1100,6 +1120,7 @@ rm -f %{name}-%{version}
 %dir %{python3_sitelib}/qubesagent
 %{python3_sitelib}/qubesagent/__init__.py*
 %{python3_sitelib}/qubesagent/firewall.py*
+%{python3_sitelib}/qubesagent/test_connect_udp.py*
 %{python3_sitelib}/qubesagent/test_firewall.py*
 %{python3_sitelib}/qubesagent/vmexec.py*
 %{python3_sitelib}/qubesagent/test_vmexec.py*

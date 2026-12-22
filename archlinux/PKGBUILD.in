@@ -8,6 +8,7 @@ arch=("x86_64")
 url="https://qubes-os.org/"
 license=('GPL-2.0-or-later')
 makedepends=(
+    cargo
     gcc
     make
 
@@ -28,6 +29,14 @@ _pkgnvr="${pkgname}-${pkgver}-${pkgrel}"
 source=("${_pkgnvr}.tar.gz")
 sha256sums=(SKIP)
 
+prepare() {
+    cd "${_pkgnvr}"
+    # Arch Linux ships no Rust crates as packages: fetch the locked ones.
+    mv archlinux/Cargo.lock qubes-rpc/connect-udp/
+    cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')" \
+        --manifest-path qubes-rpc/connect-udp/Cargo.toml
+}
+
 build() {
     cd "${_pkgnvr}"
 
@@ -39,7 +48,7 @@ build() {
     sed 's:/usr/sbin/ntpdate:/usr/bin/ntpdate:g' -i qubes-rpc/sync-ntp-clock
 
     for dir in qubes-rpc misc; do
-        make -C "$dir" VERSION=${pkgver}
+        make -C "$dir" VERSION=${pkgver} CARGO_OFFLINE=--frozen
     done
 }
 
