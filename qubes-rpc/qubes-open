@@ -5,6 +5,14 @@ if [ -r /etc/profile.d/qubes-session.sh ]; then
     . /etc/profile.d/qubes-session.sh
 fi
 
+# Desktop entries are launchers, not documents. On Xfce, xdg-open uses
+# exo-open, which runs the Exec= line of a .desktop file instead of opening
+# it in a viewer, regardless of the file's permissions.
+if [ "$(xdg-mime query filetype "$1" 2>/dev/null)" = application/x-desktop ]; then
+    echo "qubes-open: refusing to open a desktop entry: $1" >&2
+    exit 1
+fi
+
 # gvfs-open, kde-open, and possibly others don't wait for editor to be
 # closed, which is critical behaviour for DisposableVM (which gets destroyed
 # after this process exits).
