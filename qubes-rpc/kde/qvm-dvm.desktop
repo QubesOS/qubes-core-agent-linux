@@ -4,12 +4,12 @@ Type=Service
 X-KDE-ServiceTypes=KonqPopupMenu/Plugin,all/allfiles
 
 [Desktop Action QvmDvm]
-Exec=/usr/bin/qvm-open-in-dvm %U
+Exec=/usr/lib/qubes/qvm-actions.sh opendvm %F
 Icon=kget
 Name=Edit in disposable qube
 
 [Desktop Action QvmViewDvm]
-Exec=/usr/bin/qvm-open-in-dvm --view-only %U
+Exec=/usr/lib/qubes/qvm-actions.sh viewdvm %F
 Icon=kget
 Name=View in disposable qube
 
