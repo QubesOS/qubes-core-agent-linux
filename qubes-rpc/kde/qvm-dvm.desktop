@@ -1,6 +1,8 @@
 [Desktop Entry]
 Actions=QvmDvm;QvmViewDvm
 Type=Service
+MimeType=all/allfiles;
+X-KDE-Protocols=file
 X-KDE-ServiceTypes=KonqPopupMenu/Plugin,all/allfiles
 
 [Desktop Action QvmDvm]
