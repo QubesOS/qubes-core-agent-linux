@@ -3,6 +3,8 @@ table ip6 qbs-filter {
    chain input {
       type filter hook input priority filter; policy drop;
       iif lo accept
+      # replies to connections this qube opened, for example in a VPN tunnel
+      ct state established,related accept
       counter
    }
 
@@ -10,4 +12,11 @@ table ip6 qbs-filter {
       type filter hook forward priority filter; policy drop;
       counter
    }
+}
+
+# The chains qubes-ipv6.nft reserves for end-users, so that their rules can
+# still be added. This ruleset doesn't jump to them.
+table ip6 qubes {
+   chain custom-input {}
+   chain custom-forward {}
 }
