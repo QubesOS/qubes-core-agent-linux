@@ -198,8 +198,13 @@ class FirewallWorker(object):
         return set(t.split('/')[2] for t in self.qdb.list('/qubes-firewall/'))
 
     def conntrack_drop(self, src, con):
-        subprocess.run(['conntrack', '-D', '--src', src, '--dst', con[1],
-                        '--proto', con[0], '--dport', con[2]],
+        proto, dst, dport, icmptype = con
+        cmd = ['conntrack', '-D', '--src', src, '--dst', dst, '--proto', proto]
+        if dport is not None:
+            cmd += ['--dport', dport]
+        if icmptype is not None:
+            cmd += ['--{}-type'.format(proto), icmptype]
+        subprocess.run(cmd,
                        stdout=subprocess.DEVNULL,
                        stderr=subprocess.DEVNULL)
 
@@ -215,27 +220,35 @@ class FirewallWorker(object):
                 if not line:
                     break
 
-                line_split = line.decode().split(' ')
+                line_split = line.decode().split()
 
                 proto = line_split[0]
-                dst = None
-                dport = None
+                # conntrack -D takes the number of an 'unknown' protocol
+                if proto == 'unknown':
+                    proto = line_split[1]
+                # fields of the original direction, up to the reply's src=
+                orig = {}
                 for i in line_split:
-                    if i.startswith('dst='):
-                        dst = i[len('dst='):]
-                    elif i.startswith('dport='):
-                        dport = i[len('dport='):]
+                    key, sep, value = i.partition('=')
+                    if not sep:
+                        continue
+                    if key in orig:
                         break
+                    orig[key] = value
 
-                if not dst or not dport:
+                if 'dst' not in orig:
                     continue
 
-                connections.add((proto, dst, dport))
+                connections.add((proto, orig['dst'], orig.get('dport'),
+                                 orig.get('type')))
 
         return connections
 
     def is_blocked(self, rules, con, dns):
-        con_proto, con_dst, con_dport = con
+        con_proto, con_dst, con_dport, con_icmptype = con
+        # rules call ICMPv6 'icmp' too, see prepare_rules()
+        if con_proto == 'icmpv6':
+            con_proto = 'icmp'
 
         family = 6 if self.is_ip6(con_dst) else 4
         dns_servers = list(self.dns_addresses(family))
@@ -246,14 +259,19 @@ class FirewallWorker(object):
                 continue
 
             if rule.get('dstports'):
+                if con_dport is None:
+                    continue
                 if '-' in rule['dstports']:
                     rule_port_range = rule['dstports'].split('-')
-                    if not (rule_port_range[0] <= con_dport and \
-                            con_dport <= rule_port_range[1]):
+                    if not (int(rule_port_range[0]) <= int(con_dport) <=
+                            int(rule_port_range[1])):
                         continue
                 else:
                     if con_dport != rule['dstports']:
                         continue
+
+            if rule.get('icmptype') and rule['icmptype'] != con_icmptype:
+                continue
 
             if family == 4 and rule.get('dst6') or \
                family == 6 and rule.get('dst4'):
@@ -268,7 +286,7 @@ class FirewallWorker(object):
                     continue
 
             if rule.get('specialtarget') == 'dns':
-                if int(con_dport) != 53 or not con_dst in dns_servers:
+                if con_dport != '53' or not con_dst in dns_servers:
                     continue
 
             return rule['action'] == 'drop'
