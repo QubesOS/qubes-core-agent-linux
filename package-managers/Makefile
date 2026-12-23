@@ -7,7 +7,6 @@ ifeq ($(shell rpm --eval %{centos_ver} 2>/dev/null),8)
 PLATEFORM_PYTHON3_SITELIB = $(shell /usr/libexec/platform-python -c 'import distutils.sysconfig; print(distutils.sysconfig.get_python_lib())')
 endif
 APTCONFDIR = $(SYSCONFDIR)/apt
-YUMCONFDIR = $(SYSCONFDIR)/yum.conf.d
 QUBESLIBDIR = $(LIBDIR)/qubes
 QUBESSTATEDIR = $(STATEDIR)/qubes
 
@@ -43,7 +42,7 @@ DIST ?= fc33
 DIST := $(shell echo $(DIST) | tr -d '"')
 DIST_NAME := $(shell echo $(DIST_NAME) | tr -d '"')
 
-.PHONY: install install-apt install-dnf install-dnf5 install-rpm install-yum
+.PHONY: install install-apt install-dnf install-dnf5 install-rpm
 
 install:
 	install -d $(DESTDIR)$(QUBESLIBDIR)
@@ -108,18 +107,9 @@ install-dnf5: install-rpm
 	install -D -m 0644 dnf-harden.conf \
 		$(DESTDIR)$(SYSCONFDIR)/dnf/libdnf5.conf.d/10-qubes.conf
 
-install-yum: install-rpm
-	install -d $(DESTDIR)$(LIBDIR)/yum-plugins
-	install -D -m 0644 yum-qubes-hooks.py \
-		$(DESTDIR)$(LIBDIR)/yum-plugins/yum-qubes-hooks.py
-	install -D -m 0644 yum-qubes-hooks.conf \
-		$(DESTDIR)$(SYSCONFDIR)/yum/pluginconf.d/yum-qubes-hooks.conf
-
 install-rpm:
 	install -d $(DESTDIR)$(SYSCONFDIR)/yum.repos.d
 	DIST='$(DIST)'; sed -e "s/@DIST@/$${DIST%%[0-9]*}/g" yum-qubes-r4.repo.in \
 		> $(DESTDIR)$(SYSCONFDIR)/yum.repos.d/qubes-r4.repo
 	install -d $(DESTDIR)$(SYSCONFDIR)/pki/rpm-gpg
 	install -t $(DESTDIR)$(SYSCONFDIR)/pki/rpm-gpg -m 0644 RPM-GPG-KEY-qubes*
-	install -d $(DESTDIR)$(YUMCONFDIR)
-	> $(DESTDIR)$(YUMCONFDIR)/qubes-proxy.conf
