@@ -1,0 +1,7 @@
+[Desktop Entry]
+Version=1.0
+Name=Notify about full private storage
+Exec=/usr/lib/qubes/notify-private-storage-full.sh
+Terminal=false
+Type=Application
+OnlyShowIn=X-QUBES;

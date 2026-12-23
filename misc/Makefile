@@ -50,6 +50,9 @@ install:
 	install -m 0755 -d $(DESTDIR)$(QUBESLIBDIR)
 	install -m 0755 -t $(DESTDIR)$(QUBESLIBDIR) qvm-service-wrapper
 	install -m 0755 -t $(DESTDIR)$(QUBESLIBDIR) set-default-text-editor
+	install -m 0755 -t $(DESTDIR)$(QUBESLIBDIR) notify-private-storage-full.sh
+	install -D -m 0644 notify-private-storage-full.desktop \
+		$(DESTDIR)/etc/xdg/autostart/qubes-notify-private-storage-full.desktop
 	install -m 0755 -d $(DESTDIR)/etc/xdg/xfce4/xfconf/xfce-perchannel-xml
 	install -m 0644 -t $(DESTDIR)/etc/xdg/xfce4/xfconf/xfce-perchannel-xml xfce4-notifyd.xml
 	install -m 0644 -t $(DESTDIR)/etc/xdg/xfce4/xfconf/xfce-perchannel-xml displays.xml
