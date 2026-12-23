@@ -28,9 +28,7 @@ install:
 	install -m 0755 -d $(DESTDIR)$(UDEVRULESDIR)
 	install -t $(DESTDIR)$(UDEVRULESDIR) -m 0644 50-qubes-mem-hotplug.rules
 	install -m 0755 -d $(DESTDIR)$(QUBESMIMEDIR)
-	install -D -t $(DESTDIR)$(QUBESDATADIR) -m 0644 \
-	    marker-vm \
-	    qubes-master-key.asc
+	install -D -t $(DESTDIR)$(QUBESDATADIR) -m 0644 marker-vm
 	install -D -m 0644 mime-globs $(DESTDIR)$(QUBESDATADIR)/mime-override/globs
 	IFS=; while read -r i; do \
 		case $$i in \

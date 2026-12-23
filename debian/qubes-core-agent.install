@@ -216,7 +216,6 @@ usr/share/applications/*.desktop
 usr/share/applications/defaults.list
 usr/share/man/man1/qvm-*
 usr/share/qubes/mime-override/globs
-usr/share/qubes/qubes-master-key.asc
 usr/share/qubes/marker-vm
 usr/share/qubes/xdg-override/*
 usr/share/qubes/xdg-override/applications/*
