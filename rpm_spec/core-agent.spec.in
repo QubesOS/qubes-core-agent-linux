@@ -467,6 +467,7 @@ exit 0
 
 %define kde_service_dir /usr/share/kde4/services
 %define kde5_service_dir /usr/share/kservices5/ServiceMenus
+%define kio_service_dir /usr/share/kio/servicemenus
 
 %prep
 %setup -q
@@ -522,6 +523,7 @@ make -C qubes-rpc/caja DESTDIR=$RPM_BUILD_ROOT install
 make -C qubes-rpc/kde DESTDIR=$RPM_BUILD_ROOT install-kde4
 %endif
 make -C qubes-rpc/kde DESTDIR=$RPM_BUILD_ROOT install-kde5
+make -C qubes-rpc/kde DESTDIR=$RPM_BUILD_ROOT install-kio
 make -C qubes-rpc/nautilus DESTDIR=$RPM_BUILD_ROOT install
 make -C qubes-rpc/thunar DESTDIR=$RPM_BUILD_ROOT install
 make -C qubes-rpc/bookmark DESTDIR=$RPM_BUILD_ROOT install
@@ -912,6 +914,11 @@ rm -f %{name}-%{version}
 %{kde5_service_dir}/qvm-copy.desktop
 %{kde5_service_dir}/qvm-move.desktop
 %{kde5_service_dir}/qvm-dvm.desktop
+%dir /usr/share/kio
+%dir %{kio_service_dir}
+%{kio_service_dir}/qvm-copy.desktop
+%{kio_service_dir}/qvm-move.desktop
+%{kio_service_dir}/qvm-dvm.desktop
 %config /etc/fstab
 %dir /etc/pki/rpm-gpg
 /etc/pki/rpm-gpg/RPM-GPG-KEY-qubes*
