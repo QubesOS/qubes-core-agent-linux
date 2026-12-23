@@ -256,11 +256,25 @@ initialize_home() {
                 mkdir "-p${enable_selinux}" -- "$home_root/$homedirwithouthome" || return 73
             else
                 case $homedirwithouthome in
-                (*/*) mkdir "-p${enable_selinux}" -- "$home_root/${homedirwithouthome%/*}";;
+                (*/*) mkdir "-p${enable_selinux}" -- "$home_root/${homedirwithouthome%/*}" || continue;;
                 esac
-                mkdir "${enable_selinux+-Z}" -- "$home_root/$homedirwithouthome" || return 73
+                # Skip only this user if the directory can't be created, for
+                # example because /rw is full. Other home directories need to
+                # be available anyway.
+                if ! mkdir "${enable_selinux+-Z}" -- "$home_root/$homedirwithouthome"; then
+                    echo "initialize_home: failed to create $home_root/$homedirwithouthome, skipping" >&2
+                    continue
+                fi
             fi
-            cp "-af$enable_selinux" -T /etc/skel "$home_root/$homedirwithouthome"
+            if ! cp "-af$enable_selinux" -T /etc/skel "$home_root/$homedirwithouthome"; then
+                echo "initialize_home: failed to populate $home_root/$homedirwithouthome" >&2
+                if [ "$mode" = ifneeded ]; then
+                    # Remove the incomplete directory created above, so it gets
+                    # populated on the next boot.
+                    rm -rf -- "${home_root:?}/${homedirwithouthome:?}"
+                    continue
+                fi
+            fi
             echo "initialize_home: adjusting permissions $mode on $home_root/$homedirwithouthome" >&2
             chown -R "$uid" "$home_root/$homedirwithouthome" &
             waitpids="$!"
