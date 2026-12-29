@@ -47,7 +47,8 @@ def main(argv):
                     continue
                 the_id = volume + f[:-8]
                 if the_id == arg:
-                    launch(os.path.join(raw_volume, f))
+                    launch(os.path.join(raw_volume, f),
+                           dbus_activate=not force_open_dvm)
                     return
     print(arg, 'not found in', ':'.join(xdg_data_dirs))
     sys.exit(1)

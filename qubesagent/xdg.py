@@ -32,9 +32,10 @@ def load_desktop_entry_with_dropins(filename, dropins):
     return desktop_entry
 
 
-def make_launcher(filename, dropins_dir=DROPINS_DIR):
+def make_launcher(filename, dropins_dir=DROPINS_DIR, dbus_activate=True):
     dropins = find_dropins(filename, dropins_dir)
-    if not dropins:
+    # Gio D-Bus activates a launcher loaded from a file, but not from a keyfile
+    if dbus_activate and not dropins:
         return Gio.DesktopAppInfo.new_from_filename(filename)
 
     desktop_entry = load_desktop_entry_with_dropins(filename, dropins)
@@ -82,8 +83,10 @@ def dbus_name_change(loop, service_id, name, old_owner, new_owner):
 
 def launch(filename_or_entry, *files, **kwargs):
     wait = kwargs.pop('wait', True)
+    dbus_activate = kwargs.pop('dbus_activate', True)
     if isinstance(filename_or_entry, str):
-        launcher = make_launcher(filename_or_entry)
+        launcher = make_launcher(filename_or_entry,
+                                 dbus_activate=dbus_activate)
     else:
         launcher = make_launcher_from_entry(filename_or_entry)
     loop = None
@@ -95,7 +98,7 @@ def launch(filename_or_entry, *files, **kwargs):
         if hasattr(launcher, 'get_boolean'):
             activatable = launcher.get_boolean('DBusActivatable')
             proxy = None
-            if activatable:
+            if activatable and dbus_activate:
                 bus = dbus.SessionBus()
                 service_id = launcher.get_id()
                 # cut the .desktop suffix
