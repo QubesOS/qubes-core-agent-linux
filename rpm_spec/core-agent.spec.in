@@ -1104,6 +1104,7 @@ rm -f %{name}-%{version}
 %{python3_sitelib}/qubesagent/test_tools.py*
 %{python3_sitelib}/qubesagent/test_getimgrgba.py*
 %{python3_sitelib}/qubesagent/test_qubes_iptables.py*
+%{python3_sitelib}/qubesagent/test_startapp.py*
 
 %dir /usr/share/qubes/mime-override
 /usr/share/qubes/mime-override/globs

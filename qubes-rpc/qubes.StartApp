@@ -21,12 +21,12 @@ def main(argv):
         .decode()
         .rstrip("=")
     )
-    if qubes_db.read("/hash-app-dispvm/" + arg_hash) == arg:
+    if qubes_db.read("/hash-app-dispvm/" + arg_hash) == arg.encode():
         force_open_dvm = True
     # legacy entry, for short app names only
     if (
-        len(arg) <= 37
-        and qubes_db.read("/qubes-service/app-dispvm." + arg) is not None
+        len(arg.encode()) <= 37
+        and qubes_db.read("/qubes-service/app-dispvm." + arg) == b"1"
     ):
         force_open_dvm = True
     if force_open_dvm:
@@ -47,7 +47,8 @@ def main(argv):
                     continue
                 the_id = volume + f[:-8]
                 if the_id == arg:
-                    launch(os.path.join(raw_volume, f))
+                    launch(os.path.join(raw_volume, f),
+                           dbus_activate=not force_open_dvm)
                     return
     print(arg, 'not found in', ':'.join(xdg_data_dirs))
     sys.exit(1)
