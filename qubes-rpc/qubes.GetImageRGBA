@@ -4,32 +4,68 @@ read -r filename
 
 ICON_MAXSIZE=512
 
+tmpdir="$(mktemp -d /tmp/qimg-XXXXXXXX.d)"
+trap 'rm -rf -- "${tmpdir:-}"' EXIT
+# Disable GraphicsMagick delegates so identifying an untrusted stream
+# cannot spawn external programs such as Ghostscript or html2ps.
+printf '<?xml version="1.0" ?>\n<delegatemap></delegatemap>\n' \
+    > "${tmpdir}/delegates.mgk"
+export MAGICK_CONFIGURE_PATH="${tmpdir}"
+
 if [ "${filename%%:*}" = xdgicon ]; then
     filename="$(/usr/lib/qubes/xdg-icon "${filename#*:}" "$ICON_MAXSIZE")"
     forcemaxsize="$ICON_MAXSIZE"
 
     [ -n "${filename}" ]
 elif [ "${filename}" = "-" ] || [ "${filename##*:}" = "-" ]; then
-    tmpfile="$(mktemp /tmp/qimg-XXXXXXXX)"
-    cat > "${tmpfile}"
-    if [ "${filename%:*}" != "-" ]; then
-        filename="${filename%:*}:${tmpfile}"
-    else
-        filename="${tmpfile}"
+    fmt="${filename%:*}"
+    if [ "${fmt}" != "-" ]; then
+        case "${fmt}" in
+            png|jpg|jpeg|gif|bmp|tif|tiff|webp|ico|xpm|svg|svgz|pnm|pam|ppm|pgm|pbm|xbm)
+                ;;
+            *)
+                echo "Unsupported image format: ${fmt}" >&2
+                exit 1
+                ;;
+        esac
     fi
-elif ! [ -r "${filename}" ]; then
+    tmpfile="${tmpdir}/input"
+    cat > "${tmpfile}"
+    if [ "${fmt}" != "-" ]; then
+        gm_input="${fmt}:${tmpfile}"
+    else
+        gm_input="${tmpfile}"
+    fi
+    filename="${tmpfile}"
+elif [ -r "${filename}" ]; then
+    case "${filename}" in
+        /*)
+            ;;
+        *)
+            exit 1
+            ;;
+    esac
+else
     exit 1
 fi
 
 read -r w h m << EOF
-$(gm identify -format '%w %h %m' "$filename")
+$(gm identify -format '%w %h %m\n' "${gm_input:-${filename}}")
 EOF
-if [ "$m" = SVG ]; then
-    tmpfile2="$(mktemp /tmp/qimg-XXXXXXXX.png)"
+case "$m" in
+    PNG|JPEG|GIF|BMP|TIFF|WEBP|ICO|XPM|XBM|SVG|PNM|PAM|PPM|PGM|PBM|JPG|TIF|SVGZ)
+        ;;
+    *)
+        echo "Unsupported image type: ${m}" >&2
+        exit 1
+        ;;
+esac
+if [ "$m" = SVG ] || [ "$m" = SVGZ ]; then
+    tmpfile2="${tmpdir}/output.png"
     if [ -n "$w" ] && [ "$w" -gt 0 ] && [ -n "$h" ] && [ "$h" -gt 0 ]; then
-        rsvg-convert -w "$w" -h "$h" -o "$tmpfile2" "$filename"
+        rsvg-convert -w "$w" -h "$h" -o "$tmpfile2" < "${filename}"
     else
-        rsvg-convert -o "$tmpfile2" "$filename"
+        rsvg-convert -o "$tmpfile2" < "${filename}"
         # re-read dimensions from the rendered PNG since SVG had no explicit size
         read -r w h << EOF
 $(gm identify -format '%w %h' "$tmpfile2")
@@ -45,15 +81,9 @@ EOF
 $(gm identify -format '%w %h' "$tmpfile2")
 EOF
     filename="$tmpfile2"
+    m=PNG
 fi
 echo "$w $h"
-gm convert -depth 8 -size "${w}x${h}" "$filename" rgba:-
-
-if [ -n "${tmpfile}" ]; then
-    rm -f "${tmpfile}"
-fi
-if [ -n "${tmpfile2}" ]; then
-    rm -f "${tmpfile2}"
-fi
+gm convert -depth 8 -size "${w}x${h}" "${m}:${filename}" rgba:-
 
 # vim: ft=sh ts=4 sw=4 et
