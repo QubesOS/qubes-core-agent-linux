@@ -74,6 +74,7 @@ enum {
     opt_allow_unsafe_symlinks,
     opt_no_allow_unsafe_characters,
     opt_no_allow_unsafe_symlinks,
+    opt_sparse,
 };
 
 const struct option opts[] = {
@@ -81,6 +82,7 @@ const struct option opts[] = {
     { "allow-all-names", no_argument, NULL, opt_allow_unsafe_characters },
     { "no-allow-unsafe-symlinks", no_argument, NULL, opt_no_allow_unsafe_symlinks },
     { "allow-unsafe-symlinks", no_argument, NULL, opt_allow_unsafe_symlinks },
+    { "sparse", no_argument, NULL, opt_sparse },
     { "verbose", no_argument, NULL, 'v' },
     { "wait-for-space", required_argument, NULL, 'w' },
     { NULL, 0, NULL, 0 },
@@ -182,6 +184,9 @@ int main(int argc, char ** argv)
                     errx(1, "Option %s must be passed as --%s", last, expected);
             }
             switch (opt) {
+            case opt_sparse:
+                flags |= COPY_SPARSE;
+                break;
             case 'v':
                 set_verbose(1);
                 break;
