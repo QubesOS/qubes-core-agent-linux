@@ -41,7 +41,8 @@ prerequisite() {
 init() {
    [ -n "$rw_dest_dir" ] || rw_dest_dir="$DEFAULT_RW_BIND_DIR"
    [ -n "$symlink_level_max" ] || symlink_level_max="10"
-   mkdir --parents "$rw_dest_dir"
+   # Paths that are already in /rw can be mounted even if this fails.
+   mkdir --parents "$rw_dest_dir" || true
 }
 
 legacy() {
@@ -121,8 +122,14 @@ bind_dirs() {
             ## Initially copy over data directories to /rw if rw directory does not exist.
             echo "Initializing $fso_rw with files from $fso_ro" >&2
             parent_directory="$(dirname "$fso_rw")"
-            test -d "$parent_directory" || mkdir --parents "$parent_directory"
-            cp --archive --recursive "$fso_ro" "$fso_rw"
+            # If /rw is full, skip only this path. Don't leave an incomplete
+            # copy, as the next boot would mount it over the original.
+            if ! { test -d "$parent_directory" || mkdir --parents "$parent_directory"; } ||
+               ! cp --archive --recursive "$fso_ro" "$fso_rw"; then
+               echo "Failed to initialize $fso_rw, changes in $fso_ro will not persist" >&2
+               [ -h "$fso_rw" ] || rm -rf -- "$fso_rw"
+               continue
+            fi
          else
             echo "$fso_ro is neither a directory nor a file and the path does not exist below /rw, skipping."
             continue
@@ -206,7 +213,10 @@ if is_custom_persist_enabled; then
               continue
             fi
           fi
-          touch "${rw_path}"
+          if ! touch "${rw_path}"; then
+            echo "Unable to create ${rw_path}, skipping"
+            continue
+          fi
         elif [ "$resource_type" = "dir" ]; then
           echo "custom-persist: pre-creating directory ${rw_path} with rights ${owner}:${group} ${mode}"
           if ! mk_parent_dirs "$rw_path" "$owner" "$group"; then

@@ -70,6 +70,7 @@ etc/sudoers.d/umask
 etc/sysctl.d/20_tcp_timestamps.conf
 etc/sysctl.d/80-qubes.conf
 etc/systemd/system/xendriverdomain.service
+etc/xdg/autostart/qubes-notify-private-storage-full.desktop
 etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-notifyd.xml
 etc/xdg/xfce4/xfconf/xfce-perchannel-xml/displays.xml
 lib/modules-load.d/qubes-core.conf
@@ -180,6 +181,7 @@ usr/lib/qubes/init/qubes-random-seed.sh
 usr/lib/qubes/init/qubes-sysinit.sh
 usr/lib/qubes/init/setup-rw.sh
 usr/lib/qubes/init/setup-rwdev.sh
+usr/lib/qubes/notify-private-storage-full.sh
 usr/lib/qubes/prepare-suspend
 usr/lib/qubes/qfile-agent
 usr/lib/qubes/qfile-unpacker
