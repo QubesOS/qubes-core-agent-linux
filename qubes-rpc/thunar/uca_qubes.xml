@@ -28,7 +28,7 @@
 </action>
 <action>
 	<icon>document-open</icon>
-	<name>Open in Other Qube…</name>
+	<name>Edit in Other Qube…</name>
 	<unique-id>1507455471075266-5</unique-id>
 	<command>/usr/lib/qubes/qvm-actions.sh openvm %F</command>
 	<description></description>
